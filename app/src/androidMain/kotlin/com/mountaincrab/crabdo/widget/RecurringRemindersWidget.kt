@@ -36,10 +36,7 @@ class RecurringRemindersWidget : GlanceAppWidget() {
                     nextFireAt = r.snoozedUntilMillis?.takeIf { it > now } ?: r.nextFireAt,
                     snoozedUntilMillis = r.snoozedUntilMillis,
                 )
-            }.sortedWith(compareBy(
-                { it.snoozedUntilMillis != null && it.snoozedUntilMillis > now },
-                { it.nextFireAt }
-            )).take(6)
+            }.sortedBy { it.nextFireAt }.take(6)
 
             ReminderWidgetBody(
                 context = context,
