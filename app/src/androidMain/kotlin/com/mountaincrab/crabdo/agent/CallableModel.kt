@@ -19,7 +19,7 @@ class CallableModel(private val functions: FirebaseFunctions) : AgentModel {
                 }
                 message
             }))
-            .put("request", input).put("compact", compact)
+            .put("request", input).put("compact", compact).put("voiceSession", context.voiceSession)
             .put("steps", JSONArray(steps.map { step ->
                 JSONObject().put("content", JSONObject(step.content))
                     .put("results", JSONArray(step.results.map { JSONObject(it) }))

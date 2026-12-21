@@ -13,6 +13,10 @@ internal class VoiceInput(private val context: Context) {
         private set
     var partial by mutableStateOf("")
         private set
+    var ready by mutableStateOf(false)
+        private set
+    var speechStarted by mutableStateOf(false)
+        private set
     var error by mutableStateOf("")
     private var engine: SpeechRecognizer? = null
 
@@ -20,17 +24,20 @@ internal class VoiceInput(private val context: Context) {
         val old = engine
         engine = null
         listening = false
+        ready = false
+        speechStarted = false
         partial = ""
         old?.cancel()
         old?.destroy()
     }
 
-    fun start(onFinal: (String) -> Unit) {
+    fun start(followUp: Boolean, onFailure: () -> Unit, onFinal: (String) -> Unit) {
         stop()
         error = ""
         try {
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 error = "Speech recognition unavailable. Type your message below."
+                onFailure()
                 return
             }
             val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
@@ -40,22 +47,36 @@ internal class VoiceInput(private val context: Context) {
                     data?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
 
                 override fun onPartialResults(data: Bundle?) {
-                    if (engine === recognizer) partial = words(data)
+                    if (engine === recognizer) {
+                        partial = words(data)
+                        if (partial.isNotBlank()) speechStarted = true
+                    }
                 }
                 override fun onResults(data: Bundle?) {
                     if (engine !== recognizer) return
                     val transcript = words(data)
+                    val heardSpeech = speechStarted
                     stop()
-                    if (transcript.isBlank()) error = "I didn’t catch that. Try again or type."
+                    if (transcript.isBlank()) {
+                        if (!followUp || heardSpeech) error = "I didn’t catch that. Try again or type."
+                        onFailure()
+                    }
                     else onFinal(transcript)
                 }
                 override fun onError(code: Int) {
                     if (engine !== recognizer) return
                     stop()
-                    error = "Couldn’t hear a message. Try again or type."
+                    if (!followUp || code != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        error = "Couldn’t hear a message. Try again or type."
+                    }
+                    onFailure()
                 }
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (engine === recognizer) ready = true
+                }
+                override fun onBeginningOfSpeech() {
+                    if (engine === recognizer) speechStarted = true
+                }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
@@ -73,6 +94,7 @@ internal class VoiceInput(private val context: Context) {
         } catch (_: RuntimeException) {
             stop()
             error = "Couldn’t start the microphone. You can still type."
+            onFailure()
         }
     }
 }

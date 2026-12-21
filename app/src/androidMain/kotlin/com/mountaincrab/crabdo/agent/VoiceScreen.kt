@@ -4,7 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +35,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
@@ -40,6 +46,7 @@ import androidx.navigation.NavController
 import com.mountaincrab.crabdo.data.model.SyncStatus
 import com.mountaincrab.crabdo.ui.navigation.Screen
 import com.mountaincrab.crabdo.widget.pinVoice
+import kotlinx.coroutines.delay
 import org.koin.compose.viewmodel.koinViewModel
 
 @Composable
@@ -86,46 +93,136 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     var clear by remember { mutableStateOf(false) }
     var launched by rememberSaveable { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(false) }
-    var speakReady by remember { mutableStateOf(false) }
-    val speaker = remember { TextToSpeech(context.applicationContext) { speakReady = it == TextToSpeech.SUCCESS } }
-    DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
+    var speechAvailable by remember { mutableStateOf<Boolean?>(null) }
+    val speaker = remember {
+        TextToSpeech(context.applicationContext) { speechAvailable = it == TextToSpeech.SUCCESS }
+    }
+    val chime = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 45) }.getOrNull() }
+    var playbackId by remember { mutableStateOf<String?>(null) }
+    var openFollowUp by remember { mutableStateOf(false) }
+    var pendingMic by remember { mutableStateOf(false) }
+    var followUp by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    DisposableEffect(view, vm.voiceSessionActive) {
+        val keepScreenOn = view.keepScreenOn
+        if (vm.voiceSessionActive) view.keepScreenOn = true
+        onDispose { view.keepScreenOn = keepScreenOn }
+    }
+
+    fun endVoiceSession() {
+        vm.endVoiceSession()
+        pendingMic = false
+        openFollowUp = false
+        input.stop()
+    }
+
+    fun stopPlayback() {
+        playbackId = null
+        openFollowUp = false
+        speaker.stop()
+    }
+
+    DisposableEffect(speaker) {
+        val main = Handler(Looper.getMainLooper())
+        fun finish(id: String?, success: Boolean) {
+            main.post {
+                if (id != null && playbackId == id) {
+                    playbackId = null
+                    if (success) openFollowUp = vm.voiceSessionActive
+                    else {
+                        endVoiceSession()
+                        vm.decide(false)
+                    }
+                }
+            }
+        }
+        speaker.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) = finish(utteranceId, true)
+            override fun onError(utteranceId: String?) = finish(utteranceId, false)
+        })
+        onDispose {
+            main.removeCallbacksAndMessages(null)
+            speaker.shutdown()
+            chime?.release()
+        }
+    }
+
     LifecycleResumeEffect(Unit) {
         resumed = true
         onPauseOrDispose {
             resumed = false
-            input.stop()
-            speaker.stop()
-        }
-    }
-    val replyToSpeak = vm.replyToSpeak
-    LaunchedEffect(replyToSpeak?.messageId, speakReady, resumed) {
-        val reply = replyToSpeak
-        if (reply != null && speakReady && resumed) {
-            speaker.speak(reply.text, TextToSpeech.QUEUE_FLUSH, null, reply.messageId)
-            vm.markReplySpoken(reply.messageId)
+            endVoiceSession()
+            stopPlayback()
+            vm.decide(false)
         }
     }
 
-    var pendingMic by remember { mutableStateOf(false) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) pendingMic = true else input.error = "Microphone access denied. You can type below."
+    fun play(text: String, id: String) {
+        playbackId = id
+        if (speaker.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) {
+            playbackId = null
+            endVoiceSession()
+            vm.decide(false)
+        }
     }
+
+    val confirmation = vm.confirmation
+    val speakConfirmation = confirmation?.takeIf { vm.voiceSessionActive }
+    val replyToSpeak = vm.replyToSpeak
+    LaunchedEffect(replyToSpeak?.messageId, speakConfirmation, speechAvailable, resumed) {
+        if (!resumed || speechAvailable == null) return@LaunchedEffect
+        if (speechAvailable == false && vm.voiceSessionActive) {
+            endVoiceSession()
+            input.error = "Spoken replies are unavailable on this device."
+        }
+        if (speechAvailable == true && speakConfirmation != null) {
+            play(speakConfirmation, "confirm-${java.util.UUID.randomUUID()}")
+        } else if (replyToSpeak != null) {
+            if (speechAvailable == true) play(replyToSpeak.text, replyToSpeak.messageId)
+            vm.markReplySpoken(replyToSpeak.messageId)
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            vm.beginVoiceSession()
+            followUp = false
+            pendingMic = true
+        } else input.error = "Microphone access denied. You can type below."
+    }
+
     fun listenNow() {
-        speaker.stop()
+        if (vm.busy) return
+        stopPlayback()
         keyboard?.hide()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED) pendingMic = true
-        else permission.launch(Manifest.permission.RECORD_AUDIO)
+            PackageManager.PERMISSION_GRANTED) {
+            vm.beginVoiceSession()
+            followUp = false
+            pendingMic = true
+        } else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
-    fun submit(outgoing: String) {
+
+    fun submit(outgoing: String, fromVoice: Boolean = false) {
         if (vm.busy || outgoing.isBlank()) return
-        speaker.stop()
+        if (!fromVoice) endVoiceSession()
+        stopPlayback()
         input.stop()
         input.error = ""
-        edit(outgoing)
-        vm.send(outgoing) {
+        val preserveDraft = fromVoice && draft.isNotBlank()
+        if (!preserveDraft) edit(outgoing)
+        vm.send(outgoing, fromVoice) {
             // The request may have crossed a rotation or the user may already be typing.
-            if (prefs.getString(vm.uid, "") == outgoing) edit("")
+            if (!preserveDraft && prefs.getString(vm.uid, "") == outgoing) edit("")
+        }
+    }
+
+    LaunchedEffect(openFollowUp, vm.busy, confirmation, resumed, vm.voiceSessionActive) {
+        if (openFollowUp && resumed && vm.voiceSessionActive && (!vm.busy || confirmation != null)) {
+            openFollowUp = false
+            followUp = true
+            pendingMic = true
         }
     }
     LaunchedEffect(resumed, pendingMic) {
@@ -135,22 +232,51 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             if (listen) {
                 listenNow()
                 return@LaunchedEffect
-            } else {
-                focus.requestFocus()
-                keyboard?.show()
             }
+            focus.requestFocus()
+            keyboard?.show()
         }
-        if (pendingMic) {
+        if (pendingMic && vm.voiceSessionActive) {
             pendingMic = false
-            input.start { transcript ->
-                val outgoing = "$draft $transcript".trim().take(4000)
-                if (vm.busy) edit(outgoing) else submit(outgoing)
+            val question = vm.confirmation
+            input.start(followUp, onFailure = {
+                endVoiceSession()
+                if (question != null) vm.decide(false)
+            }) { transcript ->
+                if (question != null) {
+                    if (vm.confirmation == question) {
+                        val answer = transcript.trim().trimEnd('.', '!', '?').lowercase()
+                        val approved = answer in setOf("yes", "confirm", "go ahead")
+                        if (!approved && answer !in setOf("no", "cancel")) {
+                            endVoiceSession()
+                            input.error = "I didn’t hear a clear yes. The change was cancelled."
+                        }
+                        vm.decide(approved)
+                    }
+                } else {
+                    // A follow-up is its own utterance. Preserve any unrelated text draft.
+                    submit(transcript.trim().take(4000), fromVoice = true)
+                }
             }
         }
     }
-    fun send() {
-        submit(text)
+
+    LaunchedEffect(input.ready) {
+        if (input.ready && followUp && !input.speechStarted && vm.voiceSessionActive) {
+            chime?.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
+        }
     }
+    LaunchedEffect(input.listening, input.ready, input.speechStarted) {
+        if (input.listening && !input.speechStarted) {
+            delay(if (input.ready) 8_000L else 12_000L)
+            if (input.listening && !input.speechStarted) {
+                endVoiceSession()
+                vm.decide(false)
+            }
+        }
+    }
+
+    fun send() = submit(text)
     LaunchedEffect(messages.lastOrNull()?.messageId, vm.busy) {
         if (messages.isNotEmpty()) list.scrollToItem(messages.lastIndex)
     }
@@ -166,7 +292,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                         if (!pinVoice(context)) Toast.makeText(context, "Use the Ask Crabban widget on this launcher.",
                             Toast.LENGTH_LONG).show()
                     }) { Icon(Icons.AutoMirrored.Filled.AddToHomeScreen, "Pin voice shortcut") }
-                    IconButton(onClick = { input.stop(); clear = true }, enabled = !vm.busy) {
+                    IconButton(onClick = { endVoiceSession(); stopPlayback(); clear = true }, enabled = !vm.busy) {
                         Icon(Icons.Default.DeleteOutline, "Clear conversation")
                     }
                 }
@@ -181,10 +307,11 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                             Text("Listening…", style = MaterialTheme.typography.titleMedium)
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 10.dp))
                             Row {
-                                TextButton(onClick = { input.stop() }) { Text("Cancel") }
+                                TextButton(onClick = { endVoiceSession(); vm.decide(false) }) { Text("Stop") }
                                 TextButton(onClick = {
                                     edit(text)
-                                    input.stop()
+                                    endVoiceSession()
+                                    vm.decide(false)
                                     focus.requestFocus()
                                     keyboard?.show()
                                 }) { Text("Edit transcript") }
@@ -195,7 +322,10 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 if (vm.busy) Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text("Working…", Modifier.weight(1f).padding(start = 10.dp))
-                    TextButton(onClick = { vm.stop() }) { Text("Stop") }
+                    TextButton(onClick = { endVoiceSession(); stopPlayback(); vm.stop() }) { Text("Stop") }
+                }
+                if (!vm.busy && !input.listening && playbackId != null) {
+                    TextButton(onClick = { endVoiceSession(); stopPlayback() }) { Text("Stop speaking") }
                 }
                 val status = input.error.ifEmpty { vm.notice }.ifEmpty {
                     when {
@@ -208,7 +338,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                     modifier = Modifier.padding(bottom = 6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = text, onValueChange = {
-                        input.stop()
+                        endVoiceSession()
                         input.error = ""
                         edit(it)
                     }, modifier = Modifier.weight(1f).focusRequester(focus), maxLines = 5,
@@ -217,7 +347,10 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { send() }),
                         trailingIcon = {
-                            IconButton(onClick = { if (input.listening) input.stop() else listenNow() }) {
+                            IconButton(
+                                enabled = input.listening || !vm.busy,
+                                onClick = { if (input.listening) endVoiceSession() else listenNow() }
+                            ) {
                                 Icon(if (input.listening) Icons.Default.Stop else Icons.Default.Mic,
                                     if (input.listening) "Stop listening" else "Speak")
                             }
@@ -300,11 +433,17 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             }
         }
     }
-    vm.confirmation?.let { question ->
-        AlertDialog(onDismissRequest = { vm.decide(false) }, title = { Text("Confirm reminder") },
+    confirmation?.let { question ->
+        fun answer(approved: Boolean) {
+            input.stop()
+            pendingMic = false
+            stopPlayback()
+            vm.decide(approved)
+        }
+        AlertDialog(onDismissRequest = { answer(false) }, title = { Text("Confirm reminder") },
             text = { Text(question) },
-            confirmButton = { TextButton(onClick = { vm.decide(true) }) { Text("Change") } },
-            dismissButton = { TextButton(onClick = { vm.decide(false) }) { Text("Cancel") } })
+            confirmButton = { TextButton(onClick = { answer(true) }) { Text("Change") } },
+            dismissButton = { TextButton(onClick = { answer(false) }) { Text("Cancel") } })
     }
     if (clear) AlertDialog(onDismissRequest = { clear = false },
         title = { Text("Clear this conversation?") },

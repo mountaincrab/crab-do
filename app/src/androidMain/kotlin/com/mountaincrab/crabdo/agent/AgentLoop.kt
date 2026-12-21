@@ -8,6 +8,7 @@ data class Request(val name: String, val arguments: String, val callId: String)
 data class Step(val content: String, val results: List<String>)
 data class Reply(val text: String = "", val calls: List<Request> = emptyList(), val content: String = "")
 data class Outcome(val result: String, val saved: Boolean = false)
+internal const val END_VOICE_CONVERSATION = "end_voice_conversation"
 
 fun interface AgentModel {
     suspend fun ask(context: Conversation, input: String, steps: List<Step>, compact: Boolean): Reply
@@ -16,6 +17,7 @@ fun interface AgentModel {
 class AgentLoop(private val model: AgentModel) {
     suspend fun run(
         context: Conversation, input: String,
+        endVoiceConversation: (Request) -> String = { "Okay." },
         execute: suspend (Request, Boolean) -> Outcome
     ): String {
         val steps = mutableListOf<Step>()
@@ -24,10 +26,14 @@ class AgentLoop(private val model: AgentModel) {
             val reply = model.ask(context, input, steps.toList(), false)
             currentCoroutineContext().ensureActive()
             if (reply.calls.isEmpty()) return reply.text.ifBlank { "I didn't get a reply." }
+            val end = reply.calls.singleOrNull()?.takeIf { it.name == END_VOICE_CONVERSATION }
+            if (end != null && context.voiceSession) return endVoiceConversation(end)
             val writes = reply.calls.count { it.name != "listReminders" }
             val results = reply.calls.map { call ->
                 currentCoroutineContext().ensureActive()
-                val outcome = execute(call, !saved && writes == 1)
+                val outcome = if (call.name == END_VOICE_CONVERSATION) {
+                    Outcome("""{"error":"End the voice conversation in a separate call."}""")
+                } else execute(call, !saved && writes == 1)
                 saved = saved || outcome.saved
                 outcome.result
             }
@@ -50,7 +56,10 @@ data class Exchange(
     } ?: 0)
 }
 
-data class Conversation(val summary: String = "", val history: List<Exchange> = emptyList()) {
+data class Conversation(
+    val summary: String = "", val history: List<Exchange> = emptyList(),
+    val voiceSession: Boolean = false
+) {
     // Devices can interleave messages. Keep each request beside its own receipts and reply.
     fun orderedHistory(): List<Exchange> = history.groupBy { it.turn }.values
         .sortedBy { it.last().seq }.flatten()

@@ -32,6 +32,8 @@ class VoiceViewModel(
         private set
     var replyToSpeak by mutableStateOf<VoiceMessage?>(null)
         private set
+    var voiceSessionActive by mutableStateOf(false)
+        private set
     var confirmation by mutableStateOf<String?>(null)
         private set
     private var decision: CompletableDeferred<Boolean>? = null
@@ -53,7 +55,12 @@ class VoiceViewModel(
         }
     }
 
-    fun stop() = job?.cancel()
+    fun beginVoiceSession() { voiceSessionActive = true }
+    fun endVoiceSession() { voiceSessionActive = false }
+    fun stop() {
+        endVoiceSession()
+        job?.cancel()
+    }
     fun decide(approved: Boolean) { decision?.complete(approved) }
 
     private suspend fun confirm(question: String): Boolean {
@@ -98,28 +105,34 @@ class VoiceViewModel(
         notice = "Conversation cleared. Your reminders are unchanged."
     }
 
-    fun send(input: String, accepted: () -> Unit) = turn(input.trim(), null, accepted)
-    fun undo(call: ToolCall) = turn("Undo the change to that reminder.", call) {}
+    fun send(input: String, fromVoice: Boolean, accepted: () -> Unit) =
+        turn(input.trim(), null, fromVoice && voiceSessionActive, accepted)
+    fun undo(call: ToolCall) = turn("Undo the change to that reminder.", call, false) {}
 
-    private fun turn(input: String, undo: ToolCall?, accepted: () -> Unit) = start {
+    private fun turn(input: String, undo: ToolCall?, voiceSession: Boolean, accepted: () -> Unit) = start {
         if (input.length !in 1..4000) return@start
         val thread = sync.sync(uid)
         connected = true
         val context = if (undo == null) history(thread) else Conversation()
         val turn = randomUUID()
         val tools = ReminderTools(thread, turn, dao, reminders, ::confirm)
-        suspend fun append(role: String, text: String) {
+        suspend fun append(role: String, text: String, speak: Boolean = role == "assistant") {
             check(auth.currentUserId == uid)
             val message = VoiceMessage(userId = uid, generation = thread.generation,
                 turnId = turn, role = role, text = text)
             dao.append(message)
-            if (role == "assistant") replyToSpeak = message
+            if (speak) replyToSpeak = message
         }
         append("user", input)
         accepted()
         try {
             val reply = if (undo == null) {
-                AgentLoop(model).run(context, input) { request, allowWrite ->
+                AgentLoop(model).run(context.copy(voiceSession = voiceSession), input, endVoiceConversation = { call ->
+                    endVoiceSession()
+                    runCatching {
+                        org.json.JSONObject(call.arguments).opt("goodbye") as? String
+                    }.getOrNull()?.trim()?.take(200)?.ifBlank { "Okay." } ?: "Okay."
+                }) { request, allowWrite ->
                     check(auth.currentUserId == uid)
                     tools.execute(request, allowWrite)
                 }
@@ -129,6 +142,8 @@ class VoiceViewModel(
             }
             append("assistant", reply)
         } catch (e: Exception) {
+            val speakFailure = voiceSessionActive
+            endVoiceSession()
             withContext(NonCancellable) {
                 if (auth.currentUserId == uid && dao.thread(uid)?.generation == thread.generation) {
                     val saved = messages.first().filter { it.turnId == turn }.mapNotNull { dao.call(uid, it.messageId) }
@@ -144,7 +159,7 @@ class VoiceViewModel(
                         }
                         else -> "I couldn’t complete that request. No reminder was changed."
                     }
-                    append("error", message)
+                    append("error", message, speak = speakFailure)
                 }
             }
         } finally {
@@ -160,6 +175,7 @@ class VoiceViewModel(
     private fun start(block: suspend () -> Unit) {
         if (busy || !signedIn.value) return
         if (!device.tryLock()) {
+            endVoiceSession()
             notice = "Another request is running on this device."
             return
         }
@@ -171,6 +187,7 @@ class VoiceViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                endVoiceSession()
                 connected = false
                 notice = "Couldn’t reach the agent or sync history. Check your connection and retry."
             } finally {
