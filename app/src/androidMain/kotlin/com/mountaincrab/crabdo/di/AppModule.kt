@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.work.WorkManager
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.functions.FirebaseFunctions
+import com.mountaincrab.crabdo.agent.*
 import com.google.firebase.firestore.FirebaseFirestore
 import com.mountaincrab.crabdo.alarm.AlarmScheduler
 import com.mountaincrab.crabdo.auth.AuthRepository
@@ -30,6 +32,10 @@ val appModule = module {
     // Firebase
     single { FirebaseAuth.getInstance() }
     single { FirebaseFirestore.getInstance() }
+    single<AgentModel> { CallableModel(FirebaseFunctions.getInstance()) }
+    single { get<AppDatabase>().voiceDao() }
+    single { VoiceSync(get(), get(), get()) }
+    viewModel { VoiceViewModel(get(), get(), get(), get(), get()) }
 
     // WorkManager
     single { WorkManager.getInstance(androidContext()) }

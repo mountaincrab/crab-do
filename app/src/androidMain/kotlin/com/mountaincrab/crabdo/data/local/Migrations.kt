@@ -39,4 +39,34 @@ private val MIGRATION_8_9 = object : Migration(8, 9) {
     }
 }
 
-val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+private val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE one_off_reminders ADD COLUMN agentOperationId TEXT")
+        connection.execSQL("""
+            CREATE TABLE voice_threads (
+                userId TEXT NOT NULL PRIMARY KEY, generation INTEGER NOT NULL,
+                lastSeq INTEGER NOT NULL, summary TEXT NOT NULL,
+                summarizedThroughSeq INTEGER NOT NULL, updatedAt INTEGER NOT NULL
+            )
+        """)
+        connection.execSQL("""
+            CREATE TABLE voice_messages (
+                messageId TEXT NOT NULL PRIMARY KEY, userId TEXT NOT NULL, generation INTEGER NOT NULL,
+                turnId TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL,
+                createdAt INTEGER NOT NULL, seq INTEGER NOT NULL
+            )
+        """)
+        connection.execSQL("CREATE INDEX index_voice_messages_userId_seq ON voice_messages(userId, seq)")
+        connection.execSQL("""
+            CREATE TABLE voice_calls (
+                operationId TEXT NOT NULL PRIMARY KEY, userId TEXT NOT NULL, messageId TEXT NOT NULL,
+                callId TEXT NOT NULL, name TEXT NOT NULL, argsJson TEXT NOT NULL,
+                status TEXT NOT NULL, resultJson TEXT NOT NULL, entityId TEXT,
+                beforeJson TEXT, writtenVersion TEXT
+            )
+        """)
+        connection.execSQL("CREATE INDEX index_voice_calls_userId ON voice_calls(userId)")
+    }
+}
+
+val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)

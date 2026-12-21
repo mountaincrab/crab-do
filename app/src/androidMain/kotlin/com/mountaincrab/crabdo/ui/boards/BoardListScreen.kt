@@ -52,7 +52,9 @@ fun BoardListScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Boards") })
+            TopAppBar(title = { Text("Boards") }, actions = {
+                com.mountaincrab.crabdo.agent.VoiceActions(navController)
+            })
         },
         floatingActionButton = {
             FloatingActionButton(

@@ -1,6 +1,15 @@
 package com.mountaincrab.crabdo.data.repository
 
 import android.content.Context
+import com.google.firebase.firestore.Source
+import com.mountaincrab.crabdo.data.local.dao.VoiceDao
+import com.mountaincrab.crabdo.data.local.entity.VoiceMessage
+import com.mountaincrab.crabdo.data.local.entity.ToolCall
+import com.mountaincrab.crabdo.data.remote.forEachDocumentPage
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import androidx.work.*
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldPath
@@ -87,7 +96,7 @@ class ReminderRepository(
     }
 
     suspend fun updateOneOff(entity: OneOffReminderEntity) {
-        oneOffDao.upsert(entity.copy(updatedAt = System.currentTimeMillis(), syncStatus = SyncStatus.PENDING))
+        oneOffDao.upsert(entity.copy(agentOperationId = null, updatedAt = System.currentTimeMillis(), syncStatus = SyncStatus.PENDING))
         val now = System.currentTimeMillis()
         val fireAt = entity.snoozedUntilMillis?.takeIf { it > now } ?: entity.scheduledAt
         alarmScheduler.cancelReminder(entity.id)
@@ -101,6 +110,54 @@ class ReminderRepository(
         oneOffDao.softDelete(id)
         enqueueSyncWork()
         notifyWidgets()
+    }
+
+    // Always read the live set for tool lookup, overlaying unsent local changes.
+    suspend fun agentActive(uid: String): List<OneOffReminderEntity> {
+        check(firebaseAuth.currentUser?.uid == uid)
+        val active = mutableMapOf<String, OneOffReminderEntity>()
+        firestore.collection("users").document(uid).collection("reminders")
+            .whereEqualTo("isDeleted", false).whereEqualTo("isCompleted", false)
+            .forEachDocumentPage { active[it.id] = it.toOneOffReminderEntity(uid) }
+        (oneOffDao.getUnsynced() + oneOffDao.getDeletedUnsynced()).filter { it.userId == uid }.forEach {
+            if (it.isDeleted || it.isCompleted) active.remove(it.id) else active[it.id] = it
+        }
+        return active.values.toList()
+    }
+
+    suspend fun commitAgentEdit(
+        dao: VoiceDao, message: VoiceMessage, receipt: ToolCall,
+        expected: OneOffReminderEntity?, next: OneOffReminderEntity
+    ): ToolCall {
+        val uid = message.userId
+        check(firebaseAuth.currentUser?.uid == uid)
+        val prior = dao.call(uid, receipt.operationId)
+        val local = oneOffDao.getById(next.id)
+        if (prior == null && expected != null) {
+            val current = if (expected.syncStatus == SyncStatus.PENDING) local else {
+                val doc = firestore.collection("users").document(uid).collection("reminders")
+                    .document(next.id).get(Source.SERVER).await()
+                if (doc.exists()) doc.toOneOffReminderEntity(uid) else null
+            }
+            check(current == expected)
+            // A server timestamp can arrive between lookup and the local write.
+            check(local == null || local.copy(updatedAt = expected.updatedAt, syncStatus = expected.syncStatus) == expected)
+        } else if (prior == null) check(local == null)
+        check(firebaseAuth.currentUser?.uid == uid)
+        currentCoroutineContext().ensureActive()
+        return withContext(NonCancellable) {
+            val saved = prior ?: dao.applyEdit(message, receipt, local, next)
+            enqueueSyncWork()
+            val row = oneOffDao.getById(requireNotNull(saved.entityId))
+            if (row != null && row.userId == uid && !row.isDeleted && !row.isCompleted) {
+                val at = row.snoozedUntilMillis ?: row.scheduledAt
+                if (at > System.currentTimeMillis()) {
+                    alarmScheduler.scheduleReminder(row.id, row.title, at, row.reminderStyle.name)
+                }
+            }
+            notifyWidgets()
+            saved
+        }
     }
 
     // ── Recurring CRUD ────────────────────────────────────────────────────────

@@ -28,5 +28,8 @@ sealed class Screen(val route: String) {
         }
     }
     object Settings : Screen("settings")
+    object Voice : Screen("voice/{listen}") {
+        fun createRoute(listen: Boolean) = "voice/$listen"
+    }
     object Login : Screen("login")
 }

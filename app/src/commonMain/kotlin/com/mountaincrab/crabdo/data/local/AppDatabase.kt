@@ -16,13 +16,17 @@ import com.mountaincrab.crabdo.data.model.SyncStatus
         SubtaskEntity::class,
         OneOffReminderEntity::class,
         RecurringReminderEntity::class,
-        BoardAccessEntity::class
+        BoardAccessEntity::class,
+        VoiceThread::class,
+        VoiceMessage::class,
+        ToolCall::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun voiceDao(): VoiceDao
     abstract fun boardDao(): BoardDao
     abstract fun columnDao(): ColumnDao
     abstract fun taskDao(): TaskDao

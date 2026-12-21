@@ -38,6 +38,8 @@ fun AppNavigation(
     openReminderId: String? = null,
     openReminderType: ReminderTarget? = null,
     openTaskId: String? = null,
+    voiceLaunch: Long = 0L,
+    consumeVoiceLaunch: () -> Unit = {},
 ) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
@@ -73,6 +75,14 @@ fun AppNavigation(
                     Screen.AddEditRecurringReminder.createRoute(reminderId = openReminderId, fromWidget = true)
             }
             navController.navigate(route)
+        }
+    }
+    LaunchedEffect(voiceLaunch, currentRoute) {
+        if (voiceLaunch != 0L && currentRoute != null && currentRoute != Screen.Login.route) {
+            consumeVoiceLaunch()
+            navController.navigate(Screen.Voice.createRoute(true)) {
+                if (currentRoute == Screen.Voice.route) popUpTo(Screen.Voice.route) { inclusive = true }
+            }
         }
     }
     LaunchedEffect(openTaskId) {
@@ -230,6 +240,15 @@ fun AppNavigation(
                     reminderId = backStackEntry.arguments?.getString("reminderId"),
                     fromWidget = backStackEntry.arguments?.getBoolean("fromWidget") ?: false,
                     navController = navController
+                )
+            }
+            composable(
+                Screen.Voice.route,
+                arguments = listOf(navArgument("listen") { type = NavType.BoolType })
+            ) { entry ->
+                com.mountaincrab.crabdo.agent.VoiceScreen(
+                    listen = entry.arguments?.getBoolean("listen") == true,
+                    back = { navController.popBackStack() }
                 )
             }
             composable(Screen.Settings.route) {

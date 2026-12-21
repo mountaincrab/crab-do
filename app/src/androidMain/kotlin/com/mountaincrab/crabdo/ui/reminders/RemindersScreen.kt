@@ -55,7 +55,9 @@ fun RemindersScreen(
     Scaffold(
         topBar = {
             Column {
-                TopAppBar(title = { Text("Reminders") })
+                TopAppBar(title = { Text("Reminders") }, actions = {
+                    com.mountaincrab.crabdo.agent.VoiceActions(navController)
+                })
                 val palette = LocalAppPalette.current
                 TabRow(
                     selectedTabIndex = pagerState.currentPage,

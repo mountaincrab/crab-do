@@ -59,6 +59,9 @@ class AuthRepository(
         }
 
     suspend fun signOut(context: Context) {
+        currentUserId?.let { uid ->
+            context.getSharedPreferences("agent_drafts", Context.MODE_PRIVATE).edit().remove(uid).apply()
+        }
         auth.signOut()
         withContext(Dispatchers.IO) { database.clearAllTables() }
         userPreferences.clearSyncState()

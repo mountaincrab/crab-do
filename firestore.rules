@@ -44,6 +44,16 @@ service cloud.firestore {
     // ---------- User data ----------
     match /users/{uid} {
 
+      match /voiceThreads/main {
+        allow read, write: if isOwner(uid);
+        match /messages/{messageId} {
+          allow read, write: if isOwner(uid);
+        }
+        match /toolCalls/{operationId} {
+          allow read, write: if isOwner(uid);
+        }
+      }
+
       // ---------- Boards ----------
       match /boards/{boardId} {
 

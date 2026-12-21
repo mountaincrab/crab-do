@@ -40,27 +40,27 @@ interface OneOffReminderDao {
     @Query("UPDATE one_off_reminders SET syncStatus = 'SYNCED' WHERE id = :id AND updatedAt = :updatedAt")
     suspend fun markSynced(id: String, updatedAt: Long)
 
-    @Query("UPDATE one_off_reminders SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = 'PENDING' WHERE id = :id")
+    @Query("UPDATE one_off_reminders SET agentOperationId = NULL, isDeleted = 1, updatedAt = :updatedAt, syncStatus = 'PENDING' WHERE id = :id")
     suspend fun softDelete(id: String, updatedAt: Long = currentTimeMillis())
 
-    @Query("UPDATE one_off_reminders SET snoozedUntilMillis = :millis WHERE id = :id")
+    @Query("UPDATE one_off_reminders SET agentOperationId = NULL, snoozedUntilMillis = :millis WHERE id = :id")
     suspend fun updateSnooze(id: String, millis: Long?)
 
     @Query("""
         UPDATE one_off_reminders
-        SET snoozedUntilMillis = :millis,
+        SET agentOperationId = NULL, snoozedUntilMillis = :millis,
             isCompleted = 0, completedAt = NULL,
             updatedAt = :updatedAt, syncStatus = 'PENDING'
         WHERE id = :id
     """)
     suspend fun snoozeAndReactivate(id: String, millis: Long, updatedAt: Long = currentTimeMillis())
 
-    @Query("UPDATE one_off_reminders SET isCompleted = 1, completedAt = :completedAt, updatedAt = :updatedAt, syncStatus = 'PENDING' WHERE id = :id")
+    @Query("UPDATE one_off_reminders SET agentOperationId = NULL, isCompleted = 1, completedAt = :completedAt, updatedAt = :updatedAt, syncStatus = 'PENDING' WHERE id = :id")
     suspend fun markCompleted(id: String, completedAt: Long = currentTimeMillis(), updatedAt: Long = currentTimeMillis())
 
     @Query("SELECT * FROM one_off_reminders WHERE userId = :userId AND isDeleted = 1 ORDER BY updatedAt DESC, id DESC LIMIT :limit")
     fun observeDeleted(userId: String, limit: Int): Flow<List<OneOffReminderEntity>>
 
-    @Query("UPDATE one_off_reminders SET isDeleted = 0, updatedAt = :updatedAt, syncStatus = 'PENDING' WHERE id = :id")
+    @Query("UPDATE one_off_reminders SET agentOperationId = NULL, isDeleted = 0, updatedAt = :updatedAt, syncStatus = 'PENDING' WHERE id = :id")
     suspend fun restore(id: String, updatedAt: Long = currentTimeMillis())
 }
