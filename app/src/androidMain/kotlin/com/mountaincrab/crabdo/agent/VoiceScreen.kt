@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -98,6 +97,14 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             speaker.stop()
         }
     }
+    val replyToSpeak = vm.replyToSpeak
+    LaunchedEffect(replyToSpeak?.messageId, speakReady, resumed) {
+        val reply = replyToSpeak
+        if (reply != null && speakReady && resumed) {
+            speaker.speak(reply.text, TextToSpeech.QUEUE_FLUSH, null, reply.messageId)
+            vm.markReplySpoken(reply.messageId)
+        }
+    }
 
     var pendingMic by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -112,6 +119,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     }
     fun submit(outgoing: String) {
         if (vm.busy || outgoing.isBlank()) return
+        speaker.stop()
         input.stop()
         input.error = ""
         edit(outgoing)
@@ -287,13 +295,6 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                                 }
                             }
                         }
-                    }
-                    if (m.role == "assistant" && speakReady) {
-                        IconButton(onClick = {
-                            input.stop()
-                            if (speaker.isSpeaking) speaker.stop()
-                            else speaker.speak(m.text, TextToSpeech.QUEUE_FLUSH, null, m.messageId)
-                        }) { Icon(Icons.AutoMirrored.Filled.VolumeUp, "Read reply aloud or stop") }
                     }
                 }
             }

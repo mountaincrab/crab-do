@@ -30,6 +30,8 @@ class VoiceViewModel(
         private set
     var notice by mutableStateOf("")
         private set
+    var replyToSpeak by mutableStateOf<VoiceMessage?>(null)
+        private set
     var confirmation by mutableStateOf<String?>(null)
         private set
     private var decision: CompletableDeferred<Boolean>? = null
@@ -108,8 +110,10 @@ class VoiceViewModel(
         val tools = ReminderTools(thread, turn, dao, reminders, ::confirm)
         suspend fun append(role: String, text: String) {
             check(auth.currentUserId == uid)
-            dao.append(VoiceMessage(userId = uid, generation = thread.generation,
-                turnId = turn, role = role, text = text))
+            val message = VoiceMessage(userId = uid, generation = thread.generation,
+                turnId = turn, role = role, text = text)
+            dao.append(message)
+            if (role == "assistant") replyToSpeak = message
         }
         append("user", input)
         accepted()
@@ -147,6 +151,10 @@ class VoiceViewModel(
             if (auth.currentUserId == uid) reminders.triggerSync()
         }
         sync.sync(uid)
+    }
+
+    fun markReplySpoken(messageId: String) {
+        if (replyToSpeak?.messageId == messageId) replyToSpeak = null
     }
 
     private fun start(block: suspend () -> Unit) {
