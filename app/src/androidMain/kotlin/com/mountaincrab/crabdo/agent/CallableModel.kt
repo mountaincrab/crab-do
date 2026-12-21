@@ -24,7 +24,7 @@ class CallableModel(private val functions: FirebaseFunctions) : AgentModel {
                 JSONObject().put("content", JSONObject(step.content))
                     .put("results", JSONArray(step.results.map { JSONObject(it) }))
             }))
-        val raw = functions.getHttpsCallable("agentStep").call(data.toString()).await().data as String
+        val raw = functions.getHttpsCallable("agentStep").call(data.toString()).await().getData() as String
         val response = JSONObject(raw)
         val calls = response.optJSONArray("calls") ?: return Reply(text = response.getString("text").take(4000))
         return Reply(content = response.getJSONObject("content").toString(), calls = List(calls.length()) { i ->
