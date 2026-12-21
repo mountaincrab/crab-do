@@ -66,6 +66,9 @@ internal class VoiceInput(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Ask the platform recognizer to wait for about three seconds of silence
+                // before ending the utterance. Some recognition services ignore this hint.
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3_000L)
             })
         } catch (_: RuntimeException) {
             stop()

@@ -27,7 +27,7 @@ firebase deploy --only functions:agentStep,firestore:rules --project crabban
 
 ## What runs where
 
-- The phone runs up to six model steps per request. Each authenticated callable invocation makes one Gemini request. The account allowlist and a server-side counter limit each UID to 150 calls per UTC day, including summaries and failed inference attempts. Provider quotas and billing are separate.
+- The phone runs up to six model steps per request. Each authenticated callable invocation makes one Gemini request. The account allowlist and a server-side counter limit each UID to 500 calls per UTC day, including summaries and failed inference attempts. Provider quotas and billing are separate.
 - The phone reads active reminders, checks edits against live records and commits a receipt with the reminder in Room. It schedules alarms and uses the existing sync worker. After a partial failure, check the saved card before asking again. A fresh message is a new operation.
 - Room v10 stores the conversation, messages and receipts. Firestore orders messages under `users/{uid}/voiceThreads/main`. The app never executes a synced receipt. Concurrent devices can overwrite each other’s changes. Let sync finish before switching devices.
 - The model receives the current request, device time and zone, a summary, recent messages, and selected reminder data. Around 36,000 characters of history trigger summarization. Older messages remain readable. Clearing history rotates the generation and removes old messages and receipts when online. Reminders survive.

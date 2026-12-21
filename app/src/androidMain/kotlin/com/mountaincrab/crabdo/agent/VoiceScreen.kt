@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -108,6 +110,16 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             PackageManager.PERMISSION_GRANTED) pendingMic = true
         else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
+    fun submit(outgoing: String) {
+        if (vm.busy || outgoing.isBlank()) return
+        input.stop()
+        input.error = ""
+        edit(outgoing)
+        vm.send(outgoing) {
+            // The request may have crossed a rotation or the user may already be typing.
+            if (prefs.getString(vm.uid, "") == outgoing) edit("")
+        }
+    }
     LaunchedEffect(resumed, pendingMic) {
         if (!resumed) return@LaunchedEffect
         if (!launched) {
@@ -122,19 +134,14 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         }
         if (pendingMic) {
             pendingMic = false
-            input.start { edit("$draft $it".trim()) }
+            input.start { transcript ->
+                val outgoing = "$draft $transcript".trim().take(4000)
+                if (vm.busy) edit(outgoing) else submit(outgoing)
+            }
         }
     }
     fun send() {
-        if (vm.busy || text.isBlank()) return
-        input.stop()
-        input.error = ""
-        edit(text)
-        val outgoing = text
-        vm.send(outgoing) {
-            // The request may have crossed a rotation or the user may already be typing.
-            if (prefs.getString(vm.uid, "") == outgoing) edit("")
-        }
+        submit(text)
     }
     LaunchedEffect(messages.lastOrNull()?.messageId, vm.busy) {
         if (messages.isNotEmpty()) list.scrollToItem(messages.lastIndex)
@@ -229,15 +236,48 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 val tool = tools[m.messageId]
                 val reminder = active.find { it.id == tool?.entityId }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+                    var toolExpanded by rememberSaveable(m.messageId) { mutableStateOf(false) }
                     Surface(shape = RoundedCornerShape(18.dp), color = when (m.role) {
                         "user" -> MaterialTheme.colorScheme.primary
                         "error" -> MaterialTheme.colorScheme.errorContainer
-                        "tool" -> MaterialTheme.colorScheme.secondaryContainer
+                        "tool" -> MaterialTheme.colorScheme.surface
                         else -> MaterialTheme.colorScheme.surfaceVariant
-                    }, modifier = Modifier.padding(start = if (mine) 38.dp else 0.dp, end = if (mine) 0.dp else 24.dp)) {
+                    }, modifier = Modifier
+                        .padding(start = if (mine) 38.dp else 0.dp, end = if (mine) 0.dp else 24.dp)
+                        .then(if (m.role == "tool") Modifier.clickable { toolExpanded = !toolExpanded } else Modifier)) {
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            Text(m.text, style = if (tool == null) MaterialTheme.typography.bodyLarge
-                                else MaterialTheme.typography.bodyMedium)
+                            if (m.role == "tool") {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Used ${tool?.name ?: "tool"}", Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Icon(if (toolExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        if (toolExpanded) "Hide tool details" else "Show tool details",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (toolExpanded) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Result", style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(tool?.resultJson?.prettyJson() ?: m.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface)
+                                    if (tool != null && tool.argsJson.isNotBlank()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("Arguments", style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(tool.argsJson.prettyJson(), style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface)
+                                    }
+                                }
+                            } else {
+                                Text(m.text, style = MaterialTheme.typography.bodyLarge,
+                                    color = when (m.role) {
+                                        "user" -> MaterialTheme.colorScheme.onPrimary
+                                        "assistant" -> Color.White
+                                        else -> MaterialTheme.colorScheme.onErrorContainer
+                                    })
+                            }
                             if (tool?.writtenVersion != null && reminder?.agentOperationId == tool.writtenVersion) {
                                 if (reminder?.syncStatus == SyncStatus.PENDING) {
                                     Text("Saved on device · waiting to sync", style = MaterialTheme.typography.labelSmall)
@@ -271,3 +311,11 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         confirmButton = { TextButton(onClick = { clear = false; edit(""); vm.clear() }) { Text("Clear history") } },
         dismissButton = { TextButton(onClick = { clear = false }) { Text("Cancel") } })
 }
+
+private fun String.prettyJson(): String = runCatching {
+    when (trim().firstOrNull()) {
+        '{' -> org.json.JSONObject(this).toString(2)
+        '[' -> org.json.JSONArray(this).toString(2)
+        else -> this
+    }
+}.getOrDefault(this)

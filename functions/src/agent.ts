@@ -154,7 +154,7 @@ export const agentStep = onCall({ secrets: [config], timeoutSeconds: 60, maxInst
     const previous = (await tx.get(quota)).data()
     const day = new Date().toISOString().slice(0, 10)
     const count = previous?.day === day ? previous.count : 0
-    if (count >= 150) throw new HttpsError('resource-exhausted', 'Daily model call limit reached.')
+    if (count >= 500) throw new HttpsError('resource-exhausted', 'Daily model call limit reached.')
     tx.set(quota, { day, count: count + 1 })
   })
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent'
