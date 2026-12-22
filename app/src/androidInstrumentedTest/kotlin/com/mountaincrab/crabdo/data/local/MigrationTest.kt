@@ -118,4 +118,27 @@ class MigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate9To10_preservesPendingRemindersAndStartsWithEmptyHistory() {
+        val name = "migration-test-9-10"
+        helper.createDatabase(name, 9).apply {
+            execSQL("INSERT INTO one_off_reminders VALUES " +
+                "('r', 'u', 'Dentist', 1000, 'ALARM', NULL, 0, NULL, 1, 2, 'PENDING', 0)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(name, 10, true, *ALL_MIGRATIONS)
+        db.query("SELECT title, syncStatus, agentOperationId FROM one_off_reminders WHERE id = 'r'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("Dentist", it.getString(0))
+            assertEquals("PENDING", it.getString(1))
+            assertTrue(it.isNull(2))
+        }
+        for (table in listOf("voice_threads", "voice_messages", "voice_calls")) {
+            db.query("SELECT count(*) FROM $table").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+        db.close()
+    }
 }

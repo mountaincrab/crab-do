@@ -80,6 +80,7 @@ export function useReminders(userId: string, history: { completed: boolean; dele
     style: 'ALARM' | 'NOTIFICATION',
   ) => {
     await updateDoc(doc(db, 'users', userId, 'reminders', reminderId), {
+      agentOperationId: null,
       title,
       scheduledAt,
       reminderStyle: style,
@@ -89,6 +90,7 @@ export function useReminders(userId: string, history: { completed: boolean; dele
 
   const deleteReminder = async (reminderId: string) => {
     await updateDoc(doc(db, 'users', userId, 'reminders', reminderId), {
+      agentOperationId: null,
       isDeleted: true,
       updatedAt: serverTimestamp(),
     })
@@ -96,6 +98,7 @@ export function useReminders(userId: string, history: { completed: boolean; dele
 
   const restoreReminder = async (reminderId: string) => {
     await updateDoc(doc(db, 'users', userId, 'reminders', reminderId), {
+      agentOperationId: null,
       isDeleted: false,
       updatedAt: serverTimestamp(),
     })

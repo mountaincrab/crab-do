@@ -17,6 +17,16 @@ class UserPreferencesRepository(private val context: Context) {
         val TIME_INPUT_KEYBOARD = booleanPreferencesKey("time_input_keyboard")
         val APP_THEME = stringPreferencesKey("app_theme")
         val AUTO_DISMISS_MINUTES = intPreferencesKey("auto_dismiss_minutes")
+        val VOICE_PAUSE_SECONDS = intPreferencesKey("voice_pause_seconds")
+    }
+
+    val voicePauseSeconds: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[Keys.VOICE_PAUSE_SECONDS]?.takeIf { it in VOICE_PAUSE_RANGE } ?: DEFAULT_VOICE_PAUSE_SECONDS
+    }
+
+    suspend fun setVoicePauseSeconds(seconds: Int) {
+        require(seconds in VOICE_PAUSE_RANGE)
+        context.dataStore.edit { it[Keys.VOICE_PAUSE_SECONDS] = seconds }
     }
 
     /** Minutes an unattended ALARM keeps ringing before it is auto-dismissed. 0 = never. */
@@ -63,6 +73,8 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     companion object {
+        val VOICE_PAUSE_RANGE = 2..15
+        const val DEFAULT_VOICE_PAUSE_SECONDS = 5
         const val DEFAULT_AUTO_DISMISS_MINUTES = 5
     }
 }

@@ -25,6 +25,7 @@ class KanbanApplication : Application(), KoinComponent {
 
         if (BuildConfig.USE_EMULATOR) {
             FirebaseAuth.getInstance().useEmulator("10.0.2.2", 9099)
+            com.google.firebase.functions.FirebaseFunctions.getInstance().useEmulator("10.0.2.2", 5001)
             FirebaseFirestore.getInstance().useEmulator("10.0.2.2", 8080)
         }
 

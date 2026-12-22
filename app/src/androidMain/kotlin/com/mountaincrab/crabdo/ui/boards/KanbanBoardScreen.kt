@@ -86,6 +86,7 @@ fun KanbanBoardScreen(
                     }
                 },
                 actions = {
+                    com.mountaincrab.crabdo.agent.VoiceActions(navController)
                     IconButton(onClick = { showColumnConfig = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "Configure columns")
                     }

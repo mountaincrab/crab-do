@@ -35,6 +35,7 @@ class SyncWorker(
     private val auth: FirebaseAuth by inject()
     private val prefs: UserPreferencesRepository by inject()
     private val taskRepository: TaskRepository by inject()
+    private val voiceSync: com.mountaincrab.crabdo.agent.VoiceSync by inject()
 
     override suspend fun doWork(): Result {
         val userId = auth.currentUser?.uid ?: return Result.failure()
@@ -44,6 +45,7 @@ class SyncWorker(
             // Apply column transitions for task reminders that came due without
             // their alarm running here, then push the moves straight away.
             if (taskRepository.applyDueReminderTransitions()) pushPendingChanges(userId)
+            voiceSync.flush(userId)
             Result.success()
         } catch (e: Exception) {
             if (runAttemptCount < 3) Result.retry() else Result.failure()
@@ -110,7 +112,7 @@ class SyncWorker(
         }
         oneOffReminderDao.getDeletedUnsynced().forEach { reminder ->
             userRef.collection("reminders").document(reminder.id)
-                .set(mapOf("isDeleted" to true, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge()).await()
+                .set(mapOf("agentOperationId" to null, "isDeleted" to true, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge()).await()
             oneOffReminderDao.markSynced(reminder.id, reminder.updatedAt)
         }
 

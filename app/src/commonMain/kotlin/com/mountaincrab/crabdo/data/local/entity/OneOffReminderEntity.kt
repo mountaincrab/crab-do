@@ -19,5 +19,6 @@ data class OneOffReminderEntity(
     val createdAt: Long = currentTimeMillis(),
     val updatedAt: Long = currentTimeMillis(),
     val syncStatus: SyncStatus = SyncStatus.PENDING,
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val agentOperationId: String? = null
 )

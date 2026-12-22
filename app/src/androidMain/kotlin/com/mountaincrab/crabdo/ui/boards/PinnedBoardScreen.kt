@@ -53,6 +53,7 @@ fun PinnedBoardScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(16.dp))
+                Row { com.mountaincrab.crabdo.agent.VoiceActions(navController) }
                 Button(onClick = { navController.navigate(Screen.BoardList.route) }) {
                     Text("Go to Boards")
                 }

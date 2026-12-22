@@ -31,6 +31,7 @@ npm run dev
 - Multiple colour themes (Deep Navy, Charcoal, Slate, Retro)
 - Pinned board widget (Android)
 - Real-time sync across devices via Firestore
+- [Ask Crabban](docs/ask-crabban.md) for voice and text assistance with one-off reminders on Android
 
 ## Setup
 

@@ -121,6 +121,7 @@ fun DocumentSnapshot.toSubtaskEntity(): SubtaskEntity = SubtaskEntity(
 // ─── OneOffReminderEntity ─────────────────────────────────────────────────────
 
 fun OneOffReminderEntity.toFirestoreMap(): Map<String, Any?> = mapOf(
+    "agentOperationId" to agentOperationId,
     "userId" to userId,
     "title" to title,
     "scheduledAt" to scheduledAt,
@@ -134,6 +135,7 @@ fun OneOffReminderEntity.toFirestoreMap(): Map<String, Any?> = mapOf(
 )
 
 fun DocumentSnapshot.toOneOffReminderEntity(userId: String): OneOffReminderEntity = OneOffReminderEntity(
+    agentOperationId = getString("agentOperationId"),
     id = id,
     userId = userId,
     title = getString("title") ?: "",

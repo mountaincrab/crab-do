@@ -22,6 +22,7 @@ google-services.json
 # Cloud Functions
 functions/lib/
 functions/node_modules/
+functions/.secret.local
 
 # Firebase deploy/emulator caches
 .firebase/

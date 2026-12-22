@@ -1,6 +1,7 @@
 package com.mountaincrab.crabdo
 
 import android.Manifest
+import com.mountaincrab.crabdo.widget.isVoiceLaunch
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private var openAddReminder by mutableStateOf<ReminderTarget?>(null)
     private var openReminderId by mutableStateOf<String?>(null)
     private var openReminderType by mutableStateOf<ReminderTarget?>(null)
+    private var voiceLaunch by mutableStateOf(0L)
     private var openTaskId by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,6 +54,7 @@ class MainActivity : ComponentActivity() {
                 requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+        if (savedInstanceState == null && intent?.isVoiceLaunch(this) == true) voiceLaunch++
         applyReminderIntent(intent)
         setContent {
             val themeViewModel: ThemeViewModel = koinViewModel()
@@ -89,6 +92,8 @@ class MainActivity : ComponentActivity() {
                         openReminderId = shouldOpenReminderId,
                         openReminderType = shouldOpenReminderType,
                         openTaskId = shouldOpenTaskId,
+                        voiceLaunch = if (isSignedIn) voiceLaunch else 0L,
+                        consumeVoiceLaunch = { voiceLaunch = 0L },
                     )
 
                     if (isSignedIn) FullScreenIntentPrompt()
@@ -99,6 +104,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.isVoiceLaunch(this)) voiceLaunch++
         applyReminderIntent(intent)
     }
 
