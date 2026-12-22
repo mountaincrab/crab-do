@@ -9,7 +9,7 @@ import java.time.ZonedDateTime
 class CallableModel(private val functions: FirebaseFunctions) : AgentModel {
     override suspend fun ask(context: Conversation, input: String, steps: List<Step>, compact: Boolean): Reply {
         val data = JSONObject().put("now", ZonedDateTime.now().withNano(0).toString())
-            .put("summary", context.summary)
+            .put("summary", context.summary).put("taskTools", true)
             .put("history", JSONArray(context.orderedHistory().map { row ->
                 val message = JSONObject().put("role", row.role).put("text", row.text)
                 row.tool?.let { tool ->

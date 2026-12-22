@@ -9,6 +9,7 @@ import com.mountaincrab.crabdo.data.local.dao.VoiceDao
 import com.mountaincrab.crabdo.data.local.entity.*
 import com.mountaincrab.crabdo.data.repository.ReminderRepository
 import com.mountaincrab.crabdo.util.randomUUID
+import com.mountaincrab.crabdo.data.repository.TaskRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -18,6 +19,7 @@ class VoiceViewModel(
     private val dao: VoiceDao,
     private val reminders: ReminderRepository,
     private val sync: VoiceSync,
+    private val tasks: TaskRepository,
     private val model: AgentModel
 ) : ViewModel() {
     val uid = auth.currentUserId.orEmpty()
@@ -80,7 +82,7 @@ class VoiceViewModel(
             it.seq > thread.summarizedThroughSeq && it.seq <= thread.lastSeq }.map { m ->
             val tool = tools[m.messageId]?.let {
                 // Bound unusually large paged searches without dropping the call/result pair.
-                val result = if (it.name == "listReminders") {
+                val result = if (it.name in lookupTools) {
                     val size = (lookupSizes[m.turnId] ?: 0) + it.resultJson.length
                     lookupSizes[m.turnId] = size
                     if (size > 24_000) """{"omitted":true,"reason":"Repeat lookup for current results"}"""
@@ -116,6 +118,7 @@ class VoiceViewModel(
         val context = if (undo == null) history(thread) else Conversation()
         val turn = randomUUID()
         val tools = ReminderTools(thread, turn, dao, reminders, ::confirm)
+        val taskTools = TaskTools(thread, turn, dao, tasks)
         suspend fun append(role: String, text: String, speak: Boolean = role == "assistant") {
             check(auth.currentUserId == uid)
             val message = VoiceMessage(userId = uid, generation = thread.generation,
@@ -134,7 +137,11 @@ class VoiceViewModel(
                     }.getOrNull()?.trim()?.take(200)?.ifBlank { "Okay." } ?: "Okay."
                 }) { request, allowWrite ->
                     check(auth.currentUserId == uid)
-                    tools.execute(request, allowWrite)
+                    when (request.name) {
+                        "listBoards", "listTasks", "createTask", "updateTask",
+                        "listSubtasks", "createSubtask", "updateSubtask" -> taskTools.execute(request, allowWrite)
+                        else -> tools.execute(request, allowWrite)
+                    }
                 }
             } else {
                 tools.undo(undo)
@@ -149,15 +156,15 @@ class VoiceViewModel(
                     val saved = messages.first().filter { it.turnId == turn }.mapNotNull { dao.call(uid, it.messageId) }
                         .any { it.status == "saved" }
                     val message = when {
-                        saved -> "Saved locally. I couldn’t finish. Check the reminder and alarm before retrying."
+                        saved -> "Saved locally. I couldn’t finish. Check the saved change before retrying."
                         e is CancellationException -> "Stopped without saving a change."
                         undo != null -> "Couldn't undo. Check that the reminder is unchanged and still in the future."
                         e is FirebaseFunctionsException -> when (e.code) {
                             FirebaseFunctionsException.Code.PERMISSION_DENIED -> "This account doesn’t have access to the agent."
                             FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> "The model call limit was reached."
-                            else -> "The agent service is unavailable. No reminder was changed."
+                            else -> "The agent service is unavailable. No change was saved."
                         }
-                        else -> "I couldn’t complete that request. No reminder was changed."
+                        else -> "I couldn’t complete that request. No change was saved."
                     }
                     append("error", message, speak = speakFailure)
                 }

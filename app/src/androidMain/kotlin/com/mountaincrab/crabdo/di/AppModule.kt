@@ -35,7 +35,7 @@ val appModule = module {
     single<AgentModel> { CallableModel(FirebaseFunctions.getInstance()) }
     single { get<AppDatabase>().voiceDao() }
     single { VoiceSync(get(), get(), get()) }
-    viewModel { VoiceViewModel(get(), get(), get(), get(), get()) }
+    viewModel { VoiceViewModel(get(), get(), get(), get(), get(), get()) }
 
     // WorkManager
     single { WorkManager.getInstance(androidContext()) }

@@ -149,6 +149,7 @@ class ReminderRepository(
             val saved = prior ?: dao.applyEdit(message, receipt, local, next)
             enqueueSyncWork()
             val row = oneOffDao.getById(requireNotNull(saved.entityId))
+            if (row?.userId == uid && row.isDeleted) alarmScheduler.cancelReminder(row.id)
             if (row != null && row.userId == uid && !row.isDeleted && !row.isCompleted) {
                 val at = row.snoozedUntilMillis ?: row.scheduledAt
                 if (at > System.currentTimeMillis()) {

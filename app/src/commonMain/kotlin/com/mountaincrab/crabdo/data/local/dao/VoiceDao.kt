@@ -57,6 +57,64 @@ abstract class VoiceDao {
         if (tool != null) insertCall(tool)
     }
 
+    @Query("""
+        SELECT b.* FROM boards b WHERE b.isDeleted = 0 AND (b.userId = :uid OR EXISTS (
+            SELECT 1 FROM board_access a WHERE a.boardId = b.id AND a.userId = :uid
+            AND a.ownerUserId = b.userId AND a.role = 'editor'))
+        ORDER BY b.createdAt, b.id
+    """)
+    abstract suspend fun boards(uid: String): List<BoardEntity>
+
+    @Query("SELECT * FROM columns WHERE boardId = :boardId AND isDeleted = 0 ORDER BY `order`, id")
+    abstract suspend fun columns(boardId: String): List<ColumnEntity>
+
+    @Query("""
+        SELECT t.* FROM tasks t JOIN columns c ON t.columnId = c.id AND t.boardId = c.boardId
+        WHERE t.boardId IN (:boards) AND t.isDeleted = 0 AND c.isDeleted = 0
+        AND (:columnId IS NULL OR c.id = :columnId)
+        AND instr(lower(t.title), lower(:query)) > 0
+        ORDER BY t.boardId, c.`order`, c.id, t.`order`, t.id LIMIT 9 OFFSET :offset
+    """)
+    abstract suspend fun tasks(boards: List<String>, columnId: String?, query: String, offset: Int): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE id = :id")
+    abstract suspend fun task(id: String): TaskEntity?
+
+    @Query("SELECT * FROM subtasks WHERE taskId = :id AND isDeleted = 0 ORDER BY `order`")
+    abstract suspend fun checklist(id: String): List<SubtaskEntity>
+
+    @Query("SELECT MIN(`order`) FROM tasks WHERE columnId = :id AND isDeleted = 0")
+    protected abstract suspend fun firstOrder(id: String): Double?
+
+    @Upsert protected abstract suspend fun saveTask(task: TaskEntity)
+    @Upsert protected abstract suspend fun saveSubtask(subtask: SubtaskEntity)
+
+    @Transaction
+    open suspend fun commitTask(
+        message: VoiceMessage, receipt: ToolCall, before: TaskEntity?, next: TaskEntity, destination: ColumnEntity
+    ) {
+        check(boards(message.userId).any { it.id == next.boardId })
+        val active = columns(next.boardId)
+        check(destination in active && destination.id == next.columnId)
+        check(task(next.id) == before && (before == null || active.any { it.id == before.columnId }))
+        val order = if (before?.columnId == next.columnId) next.order else firstOrder(next.columnId)?.minus(1.0) ?: 1.0
+        saveTask(next.copy(order = order))
+        append(message, receipt)
+    }
+
+    @Transaction
+    open suspend fun commitSubtask(
+        message: VoiceMessage, receipt: ToolCall, parent: TaskEntity, before: SubtaskEntity?, next: SubtaskEntity
+    ) {
+        check(boards(message.userId).any { it.id == parent.boardId })
+        check(task(parent.id) == parent && parent.id == next.taskId && !parent.isDeleted)
+        check(columns(parent.boardId).any { it.id == parent.columnId })
+        val rows = checklist(parent.id)
+        check(rows.find { it.id == next.id } == before)
+        saveSubtask(if (before == null) next.copy(order = (rows.lastOrNull()?.order ?: 0.0) + 1) else next)
+        append(message, receipt)
+    }
+
     @Query("SELECT * FROM one_off_reminders WHERE id = :id")
     protected abstract suspend fun reminder(id: String): OneOffReminderEntity?
 
@@ -74,7 +132,7 @@ abstract class VoiceDao {
         val current = reminder(change.id)
         check(current == expected && (current == null ||
             (current.userId == uid && !current.isDeleted && !current.isCompleted)))
-        require((change.snoozedUntilMillis ?: change.scheduledAt) > currentTimeMillis())
+        require(change.isDeleted || (change.snoozedUntilMillis ?: change.scheduledAt) > currentTimeMillis())
         append(message, tool)
         writeReminder(change)
         return tool

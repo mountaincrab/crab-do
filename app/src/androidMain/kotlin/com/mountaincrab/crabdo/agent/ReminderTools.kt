@@ -68,7 +68,16 @@ class ReminderTools(
             dao.append(message(op, if (matches.size == 1) "Found one active reminder" else "Found ${matches.size} active reminders"), tool)
             return Outcome(tool.resultJson)
         }
-        if (!allowWrite) return reject("Only one reminder can be changed per request.")
+        if (!allowWrite) return reject("Only one item can be changed per request.")
+        if (request.name == "cancelReminder") {
+            val target = candidates[args.optString("id")] ?: return reject("Look up this reminder first.")
+            if (!confirm("Cancel the reminder ${target.display()}?")) {
+                reject("Cancellation declined.")
+                throw kotlinx.coroutines.CancellationException()
+            }
+            val result = JSONObject().put("cancelled", target.details())
+            return save(target, target.copy(isDeleted = true), receipt("saved", result))
+        }
         val before = when (request.name) {
             "createReminder" -> null
             "updateReminder" -> candidates[args.optString("id")] ?: return reject("Look up this reminder first.")
@@ -119,7 +128,12 @@ class ReminderTools(
             updatedAt = maxOf(System.currentTimeMillis(), (before?.updatedAt ?: 0L) + 1))
         val receipt = tool.copy(entityId = next.id, writtenVersion = tool.operationId,
             beforeJson = before?.details()?.toString())
-        val label = if (before == null) "Created" else if (tool.name == "undo") "Restored" else "Updated"
+        val label = when {
+            next.isDeleted -> "Cancelled"
+            before == null -> "Created"
+            tool.name == "undo" -> "Restored"
+            else -> "Updated"
+        }
         val saved = reminders.commitAgentEdit(dao, message(tool.operationId, "$label ${next.display()}"),
             receipt, before, change)
         return Outcome(saved.resultJson, true)

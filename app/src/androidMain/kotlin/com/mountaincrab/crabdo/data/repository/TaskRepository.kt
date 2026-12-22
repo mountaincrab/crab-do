@@ -147,7 +147,7 @@ class TaskRepository(
         enqueueSyncWork()
     }
 
-    private fun scheduleTaskReminder(task: TaskEntity) {
+    internal fun scheduleTaskReminder(task: TaskEntity) {
         val time = task.nextReminderTimeMillis()
         if (!task.isDeleted && time != null && time > System.currentTimeMillis()) {
             alarmScheduler.scheduleTaskReminder(task.id, task.title, time, task.reminderStyle)

@@ -14,6 +14,8 @@ fun interface AgentModel {
     suspend fun ask(context: Conversation, input: String, steps: List<Step>, compact: Boolean): Reply
 }
 
+internal val lookupTools = setOf("listReminders", "listBoards", "listTasks", "listSubtasks")
+
 class AgentLoop(private val model: AgentModel) {
     suspend fun run(
         context: Conversation, input: String,
@@ -28,7 +30,7 @@ class AgentLoop(private val model: AgentModel) {
             if (reply.calls.isEmpty()) return reply.text.ifBlank { "I didn't get a reply." }
             val end = reply.calls.singleOrNull()?.takeIf { it.name == END_VOICE_CONVERSATION }
             if (end != null && context.voiceSession) return endVoiceConversation(end)
-            val writes = reply.calls.count { it.name != "listReminders" }
+            val writes = reply.calls.count { it.name !in lookupTools }
             val results = reply.calls.map { call ->
                 currentCoroutineContext().ensureActive()
                 val outcome = if (call.name == END_VOICE_CONVERSATION) {
@@ -39,8 +41,8 @@ class AgentLoop(private val model: AgentModel) {
             }
             steps += Step(reply.content, results)
         }
-        return if (saved) "A reminder was saved. I stopped after six steps. Check the change above."
-            else "I stopped after six steps without saving a reminder. Try a more specific request."
+        return if (saved) "A change was saved. I stopped after six steps. Check the change above."
+            else "I stopped after six steps without saving a change. Try a more specific request."
     }
 }
 

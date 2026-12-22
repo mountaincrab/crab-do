@@ -20,6 +20,8 @@ internal class VoiceInput(private val context: Context) {
     var error by mutableStateOf("")
     private var engine: SpeechRecognizer? = null
 
+    private var audio: java.io.Closeable? = null
+
     fun stop() {
         val old = engine
         engine = null
@@ -27,11 +29,13 @@ internal class VoiceInput(private val context: Context) {
         ready = false
         speechStarted = false
         partial = ""
+        audio?.close()
+        audio = null
         old?.cancel()
         old?.destroy()
     }
 
-    fun start(followUp: Boolean, onFailure: () -> Unit, onFinal: (String) -> Unit) {
+    fun start(followUp: Boolean, overlap: Boolean, onFailure: () -> Unit, onFinal: (String) -> Unit) {
         stop()
         error = ""
         try {
@@ -83,15 +87,30 @@ internal class VoiceInput(private val context: Context) {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
             listening = true
-            recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 // Ask the platform recognizer to wait for about three seconds of silence
                 // before ending the utterance. Some recognition services ignore this hint.
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3_000L)
-            })
-        } catch (_: RuntimeException) {
+            }
+            if (overlap) {
+                check(android.os.Build.VERSION.SDK_INT >= 33)
+                val source = EchoInput()
+                audio = source
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                source.start(intent) {
+                    main.post {
+                        if (engine === recognizer) {
+                            stop()
+                            onFailure()
+                        }
+                    }
+                }
+            }
+            recognizer.startListening(intent)
+        } catch (_: Exception) {
             stop()
             error = "Couldn’t start the microphone. You can still type."
             onFailure()

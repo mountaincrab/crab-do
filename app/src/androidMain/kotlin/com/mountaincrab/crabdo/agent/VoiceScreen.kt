@@ -99,6 +99,9 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     }
     val chime = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 45) }.getOrNull() }
     var playbackId by remember { mutableStateOf<String?>(null) }
+    var spokenText by remember { mutableStateOf("") }
+    var overlap by remember { mutableStateOf(false) }
+    var queuedSpeech by remember { mutableStateOf<String?>(null) }
     var openFollowUp by remember { mutableStateOf(false) }
     var pendingMic by remember { mutableStateOf(false) }
     var followUp by remember { mutableStateOf(false) }
@@ -110,6 +113,8 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     }
 
     fun endVoiceSession() {
+        queuedSpeech = null
+        overlap = false
         vm.endVoiceSession()
         pendingMic = false
         openFollowUp = false
@@ -128,7 +133,9 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             main.post {
                 if (id != null && playbackId == id) {
                     playbackId = null
-                    if (success) openFollowUp = vm.voiceSessionActive
+                    if (success) {
+                        if (vm.voiceSessionActive && !input.listening && !pendingMic) openFollowUp = true
+                    }
                     else {
                         endVoiceSession()
                         vm.decide(false)
@@ -137,7 +144,15 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             }
         }
         speaker.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
+            override fun onStart(utteranceId: String?) {
+                main.post {
+                    if (utteranceId != null && playbackId == utteranceId && vm.voiceSessionActive &&
+                        vm.confirmation == null && resumed && android.os.Build.VERSION.SDK_INT >= 33) {
+                        followUp = true
+                        pendingMic = true
+                    }
+                }
+            }
             override fun onDone(utteranceId: String?) = finish(utteranceId, true)
             override fun onError(utteranceId: String?) = finish(utteranceId, false)
         })
@@ -159,6 +174,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     }
 
     fun play(text: String, id: String) {
+        spokenText = text
         playbackId = id
         if (speaker.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) {
             playbackId = null
@@ -218,6 +234,18 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         }
     }
 
+    // The final database sync can still be running when the user interrupts.
+    LaunchedEffect(queuedSpeech, vm.busy, resumed, vm.voiceSessionActive) {
+        val next = queuedSpeech
+        if (next != null && !vm.busy && resumed && vm.voiceSessionActive) {
+            queuedSpeech = null
+            submit(next, fromVoice = true)
+        }
+    }
+    LaunchedEffect(input.partial, overlap) {
+        if (overlap && playbackId != null && input.partial.isNotBlank() &&
+            !soundsLikePlayback(input.partial, spokenText)) stopPlayback()
+    }
     LaunchedEffect(openFollowUp, vm.busy, confirmation, resumed, vm.voiceSessionActive) {
         if (openFollowUp && resumed && vm.voiceSessionActive && (!vm.busy || confirmation != null)) {
             openFollowUp = false
@@ -239,11 +267,24 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         if (pendingMic && vm.voiceSessionActive) {
             pendingMic = false
             val question = vm.confirmation
-            input.start(followUp, onFailure = {
-                endVoiceSession()
-                if (question != null) vm.decide(false)
+            val duringReply = playbackId != null && question == null
+            overlap = duringReply
+            fun retryAfterPlayback() {
+                overlap = false
+                input.error = ""
+                // If the speaker is still active, its completion callback reopens the mic.
+                if (playbackId == null && vm.voiceSessionActive) openFollowUp = true
+            }
+            input.start(followUp, duringReply, onFailure = {
+                if (duringReply) retryAfterPlayback()
+                else {
+                    endVoiceSession()
+                    if (question != null) vm.decide(false)
+                }
             }) { transcript ->
-                if (question != null) {
+                if (duringReply && soundsLikePlayback(transcript, spokenText)) {
+                    retryAfterPlayback()
+                } else if (question != null) {
                     if (vm.confirmation == question) {
                         val answer = transcript.trim().trimEnd('.', '!', '?').lowercase()
                         val approved = answer in setOf("yes", "confirm", "go ahead")
@@ -255,7 +296,9 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                     }
                 } else {
                     // A follow-up is its own utterance. Preserve any unrelated text draft.
-                    submit(transcript.trim().take(4000), fromVoice = true)
+                    stopPlayback()
+                    overlap = false
+                    queuedSpeech = transcript.trim().take(4000)
                 }
             }
         }
@@ -266,7 +309,8 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             chime?.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
         }
     }
-    LaunchedEffect(input.listening, input.ready, input.speechStarted) {
+    LaunchedEffect(input.listening, input.ready, input.speechStarted, playbackId) {
+        if (playbackId != null) return@LaunchedEffect
         if (input.listening && !input.speechStarted) {
             delay(if (input.ready) 8_000L else 12_000L)
             if (input.listening && !input.speechStarted) {
@@ -307,9 +351,10 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                             Text("Listening…", style = MaterialTheme.typography.titleMedium)
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 10.dp))
                             Row {
-                                TextButton(onClick = { endVoiceSession(); vm.decide(false) }) { Text("Stop") }
+                                TextButton(onClick = { endVoiceSession(); stopPlayback(); vm.decide(false) }) { Text("Stop") }
                                 TextButton(onClick = {
                                     edit(text)
+                                    stopPlayback()
                                     endVoiceSession()
                                     vm.decide(false)
                                     focus.requestFocus()
@@ -349,7 +394,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                         trailingIcon = {
                             IconButton(
                                 enabled = input.listening || !vm.busy,
-                                onClick = { if (input.listening) endVoiceSession() else listenNow() }
+                                onClick = { if (input.listening) { endVoiceSession(); stopPlayback() } else listenNow() }
                             ) {
                                 Icon(if (input.listening) Icons.Default.Stop else Icons.Default.Mic,
                                     if (input.listening) "Stop listening" else "Speak")
@@ -365,11 +410,11 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         LazyColumn(Modifier.fillMaxSize().padding(padding), state = list,
             contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (messages.isEmpty()) item {
-                Text("What should I remember?", style = MaterialTheme.typography.headlineSmall)
+                Text("How can I help?", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(8.dp))
-                Text("Ask about one-off reminders, create one or move it. Try “Remind me to call the dentist tomorrow at 9 am.”")
+                Text("Try “What’s on my Home board?” or “Remind me to call the dentist tomorrow at 9 am.”")
                 Spacer(Modifier.height(12.dp))
-                Text("Sent messages and relevant reminders go to Gemini. History syncs to your account. Your speech service may use the network.",
+                Text("Sent messages and relevant reminders, boards, tasks and subtasks go to Gemini. History syncs to your account. Your speech service may use the network.",
                     style = MaterialTheme.typography.bodySmall)
             }
             items(messages, key = { it.messageId }) { m ->
@@ -447,7 +492,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     }
     if (clear) AlertDialog(onDismissRequest = { clear = false },
         title = { Text("Clear this conversation?") },
-        text = { Text("Deletes this history on all your devices. Your reminders will stay.") },
+        text = { Text("Deletes this history on all your devices. Your reminders and tasks will stay.") },
         confirmButton = { TextButton(onClick = { clear = false; edit(""); vm.clear() }) { Text("Clear history") } },
         dismissButton = { TextButton(onClick = { clear = false }) { Text("Cancel") } })
 }
@@ -459,3 +504,13 @@ private fun String.prettyJson(): String = runCatching {
         else -> this
     }
 }.getOrDefault(this)
+
+// Reject fragments of the reply that leak through the device echo canceller.
+private fun soundsLikePlayback(transcript: String, reply: String): Boolean {
+    fun words(text: String) = text.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() }
+    val heard = words(transcript)
+    val spoken = words(reply)
+    if (heard.isEmpty()) return true
+    if (heard.size <= 3) return spoken.windowed(heard.size).any { it == heard }
+    return heard.count { it in spoken } * 4 >= heard.size * 3
+}
