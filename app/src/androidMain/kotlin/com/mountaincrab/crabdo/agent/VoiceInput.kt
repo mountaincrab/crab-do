@@ -22,7 +22,6 @@ internal class VoiceInput(private val context: Context) {
         private set
     var sendAt by mutableStateOf<Long?>(null)
         private set
-    var error by mutableStateOf("")
     private var engine: SpeechRecognizer? = null
     private val main = Handler(Looper.getMainLooper())
     private var audio: java.io.Closeable? = null
@@ -52,11 +51,10 @@ internal class VoiceInput(private val context: Context) {
         isEcho: (String) -> Boolean,
         pauseMillis: Long,
         confirmation: Boolean,
-        onFailure: () -> Unit,
+        onFailure: (String) -> Unit,
         onFinal: (String) -> Unit
     ) {
         stop()
-        error = ""
         listening = true
         Utterance(followUp, duringPlayback, isEcho, pauseMillis, confirmation, onFailure, onFinal).listen()
     }
@@ -69,7 +67,7 @@ internal class VoiceInput(private val context: Context) {
         val isEcho: (String) -> Boolean,
         val pauseMillis: Long,
         val confirmation: Boolean,
-        val onFailure: () -> Unit,
+        val onFailure: (String) -> Unit,
         val onFinal: (String) -> Unit
     ) {
         private var prefix = ""
@@ -97,8 +95,7 @@ internal class VoiceInput(private val context: Context) {
 
         private fun fail(message: String) {
             stop()
-            error = message
-            onFailure()
+            onFailure(message)
         }
 
         private fun finishWithPartial() {

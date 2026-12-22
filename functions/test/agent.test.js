@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { requestBody, agentReply, agentStep } = require('../lib/agent')
+const { requestBody, agentReply, agentStep, generateReply } = require('../lib/agent')
 
 const input = { now: '2027-03-20T10:00Z[UTC]', history: [], summary: '', request: 'Move it', compact: false, steps: [] }
 
@@ -30,6 +30,33 @@ const previous = [
   { role: 'assistant', text: 'Dentist at 9.' },
 ]
 const bodyFor = overrides => requestBody(JSON.stringify({ ...input, ...overrides }))
+
+test('Gemini errors preserve upstream codes without echoing arbitrary provider text', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: { status: 'UNAVAILABLE', message: 'private prompt', details: [{ reason: 'private input' }] }
+  }, { status: 503 }))
+  const ask = () => generateReply('test-model', 'secret', bodyFor({}), true)
+  await assert.rejects(ask(), error => {
+    assert.deepEqual(JSON.parse(JSON.stringify(error.details)), {
+      source: 'Gemini', model: 'test-model', httpStatus: 503, status: 'UNAVAILABLE',
+    })
+    assert.match(error.message, /temporarily unavailable/)
+    return true
+  })
+  fetch.mock.mockImplementation(async () => Response.json({
+    error: { status: 'RESOURCE_EXHAUSTED', details: [{ retryDelay: '42s' }] }
+  }, { status: 429 }))
+  await assert.rejects(ask(), { code: 'resource-exhausted', details: {
+    source: 'Gemini', model: 'test-model', httpStatus: 429, status: 'RESOURCE_EXHAUSTED',
+    reason: undefined, retryDelay: '42s',
+  } })
+  fetch.mock.mockImplementation(async () => Response.json({ candidates: [{ finishReason: 'MAX_TOKENS' }] }))
+  await assert.rejects(ask(), { details: {
+    source: 'Gemini', model: 'test-model', httpStatus: 200, reason: 'MAX_TOKENS',
+  } })
+  fetch.mock.mockImplementation(async () => { throw new Error('private network details') })
+  await assert.rejects(ask(), { details: { source: 'Gemini', model: 'test-model', reason: 'CONNECTION_FAILED' } })
+})
 
 test('history and current request use native roles with structured tool data', () => {
   const body = bodyFor({ history: previous, summary: 'Prefers alarms.' })
@@ -61,7 +88,7 @@ test('new parallel calls follow prior turns, with original signed parts and matc
 test('app events stay labelled and cannot manufacture a function call', () => {
   const { contents } = bodyFor({ history: [
     { role: 'user', text: 'Undo' }, { role: 'tool', text: 'Restored', call: { name: 'undo' } },
-    { role: 'assistant', text: 'Done' }, { role: 'user', text: 'Another' }, { role: 'error', text: 'Stopped' },
+    { role: 'assistant', text: 'Done' }, { role: 'user', text: 'Another' }, { role: 'error', text: 'Stopped\n\nDiagnostics' },
   ] })
   assert.deepEqual(contents[1], { role: 'model', parts: [{ text: '[Crabban status] Restored' }, { text: 'Done' }] })
   assert.equal(contents[3].parts[0].text, '[Crabban status] Stopped')

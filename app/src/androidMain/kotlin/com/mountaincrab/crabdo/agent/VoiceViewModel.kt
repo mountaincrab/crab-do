@@ -3,7 +3,6 @@ package com.mountaincrab.crabdo.agent
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.firebase.functions.FirebaseFunctionsException
 import com.mountaincrab.crabdo.auth.AuthRepository
 import com.mountaincrab.crabdo.data.local.dao.VoiceDao
 import com.mountaincrab.crabdo.data.local.entity.*
@@ -41,7 +40,8 @@ class VoiceViewModel(
         private set
     var confirmation by mutableStateOf<String?>(null)
         private set
-    private var decision: CompletableDeferred<Boolean>? = null
+    private data class Answer(val approved: Boolean, val reason: String?)
+    private var decision: CompletableDeferred<Answer>? = null
     private var job: Job? = null
     var connected by mutableStateOf(false)
         private set
@@ -66,10 +66,11 @@ class VoiceViewModel(
         endVoiceSession()
         job?.cancel()
     }
-    fun decide(approved: Boolean) { decision?.complete(approved) }
+    fun decide(approved: Boolean, reason: String? = null) { decision?.complete(Answer(approved, reason)) }
+    fun showError(message: String) { notice = message }
 
-    private suspend fun confirm(question: String): Boolean {
-        val answer = CompletableDeferred<Boolean>()
+    private suspend fun confirm(question: String): Answer {
+        val answer = CompletableDeferred<Answer>()
         decision = answer
         confirmation = question
         return try { answer.await() } finally {
@@ -93,7 +94,7 @@ class VoiceViewModel(
                 } else it.resultJson
                 RecordedTool(Request(it.name, it.argsJson, it.callId), result)
             }
-            Exchange(m.seq, m.turnId, m.role, m.text, tool)
+            Exchange(m.seq, m.turnId, m.role, m.summaryText, tool)
         }
         val prefix = summaryPrefix(rows)
         var summary = thread.summary
@@ -107,7 +108,6 @@ class VoiceViewModel(
 
     fun clear() = start {
         sync.clear(uid)
-        notice = "Conversation cleared. Your reminders are unchanged."
     }
 
     fun send(input: String, fromVoice: Boolean, accepted: () -> Unit) =
@@ -118,21 +118,27 @@ class VoiceViewModel(
         if (input.length !in 1..4000) return@start
         val thread = sync.sync(uid)
         connected = true
-        val context = if (undo == null) history(thread) else Conversation()
         val turn = randomUUID()
-        val tools = ReminderTools(thread, turn, dao, reminders, ::confirm)
+        var declinedReason: String? = null
+        val tools = ReminderTools(thread, turn, dao, reminders) { question ->
+            val answer = confirm(question)
+            declinedReason = answer.reason
+            answer.approved
+        }
         val taskTools = TaskTools(thread, turn, dao, tasks)
         suspend fun append(role: String, text: String, speak: Boolean = role == "assistant") {
             check(auth.currentUserId == uid)
             val message = VoiceMessage(userId = uid, generation = thread.generation,
                 turnId = turn, role = role, text = text)
             dao.append(message)
-            if (speak) replyToSpeak = message
+            if (speak) replyToSpeak = message.copy(text = message.summaryText)
         }
         append("user", input)
         accepted()
         try {
             val reply = if (undo == null) {
+                // Use the pre-turn sequence cutoff, including when summarisation fails.
+                val context = history(thread)
                 AgentLoop(model).run(context.copy(voiceSession = voiceSession), input, endVoiceConversation = { call ->
                     endVoiceSession()
                     runCatching {
@@ -158,24 +164,21 @@ class VoiceViewModel(
                 if (auth.currentUserId == uid && dao.thread(uid)?.generation == thread.generation) {
                     val saved = messages.first().filter { it.turnId == turn }.mapNotNull { dao.call(uid, it.messageId) }
                         .any { it.status == "saved" }
-                    val message = when {
-                        saved -> "Saved locally. I couldn’t finish. Check the saved change before retrying."
-                        e is CancellationException -> "Stopped without saving a change."
-                        undo != null -> "Couldn't undo. Check that the reminder is unchanged and still in the future."
-                        e is FirebaseFunctionsException -> when (e.code) {
-                            FirebaseFunctionsException.Code.PERMISSION_DENIED -> "This account doesn’t have access to the agent."
-                            FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> "The model call limit was reached."
-                            else -> "The agent service is unavailable. No change was saved."
-                        }
-                        else -> "I couldn’t complete that request. No change was saved."
-                    }
-                    append("error", message, speak = speakFailure)
+                    val reason = declinedReason?.takeIf { e is CancellationException && !saved }
+                    append("error", reason ?: e.agentFailure(saved, undo != null), speak = speakFailure)
                 }
             }
         } finally {
             if (auth.currentUserId == uid) reminders.triggerSync()
         }
-        sync.sync(uid)
+        // The reply is already in chat. A pending upload belongs to the sync indicator.
+        try {
+            sync.sync(uid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            connected = false
+        }
     }
 
     fun markReplySpoken(messageId: String) {

@@ -15,7 +15,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -39,16 +38,16 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import com.mountaincrab.crabdo.data.model.SyncStatus
 import com.mountaincrab.crabdo.ui.navigation.Screen
 import com.mountaincrab.crabdo.widget.pinVoice
 import kotlinx.coroutines.delay
 import org.koin.compose.viewmodel.koinViewModel
+
+private const val missedConfirmation = "I didn’t hear a clear yes, so I left the reminder unchanged."
 
 @Composable
 fun VoiceActions(nav: NavController) {
@@ -86,6 +85,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     }
     val text = if (input.partial.isBlank()) draft else "$draft ${input.partial}".trim().take(4000)
     val messages by vm.messages.collectAsStateWithLifecycle(emptyList())
+    val rows = remember(messages) { chatRows(messages) }
     val calls by vm.calls.collectAsStateWithLifecycle(emptyList())
     val active by vm.active.collectAsStateWithLifecycle(emptyList())
     val tools = remember(calls) { calls.associateBy { it.messageId } }
@@ -192,7 +192,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         if (!resumed || speechAvailable == null) return@LaunchedEffect
         if (speechAvailable == false && vm.voiceSessionActive) {
             endVoiceSession()
-            input.error = "Spoken replies are unavailable on this device."
+            vm.showError("Spoken replies are unavailable on this device.")
         }
         if (speechAvailable == true && speakConfirmation != null) {
             play(speakConfirmation, "confirm-${java.util.UUID.randomUUID()}")
@@ -207,12 +207,13 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             vm.beginVoiceSession()
             followUp = false
             pendingMic = true
-        } else input.error = "Microphone access denied. You can type below."
+        } else vm.showError("Microphone access denied. You can type below.")
     }
 
     fun listenNow() {
         if (vm.busy) return
         stopPlayback()
+        vm.showError("")
         keyboard?.hide()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED) {
@@ -227,7 +228,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         if (!fromVoice) endVoiceSession()
         stopPlayback()
         input.stop()
-        input.error = ""
+        vm.showError("")
         val preserveDraft = fromVoice && draft.isNotBlank()
         if (!preserveDraft) edit(outgoing)
         vm.send(outgoing, fromVoice) {
@@ -275,7 +276,6 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             overlap = duringReply
             fun retryAfterPlayback() {
                 overlap = false
-                input.error = ""
                 // If the speaker is still active, its completion callback reopens the mic.
                 if (playbackId == null && vm.voiceSessionActive) openFollowUp = true
             }
@@ -285,11 +285,14 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 isEcho = { duringReply && soundsLikePlayback(it, spokenText) },
                 pauseMillis = pauseSeconds * 1_000L,
                 confirmation = question != null,
-                onFailure = {
-                    if (duringReply) retryAfterPlayback()
-                    else {
-                        endVoiceSession()
-                        if (question != null) vm.decide(false)
+                onFailure = { message ->
+                    when {
+                        duringReply -> retryAfterPlayback()
+                        question != null -> vm.decide(false, missedConfirmation)
+                        else -> {
+                            endVoiceSession()
+                            vm.showError(message)
+                        }
                     }
                 }
             ) { transcript ->
@@ -297,11 +300,8 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                     if (vm.confirmation == question) {
                         val answer = transcript.trim().trimEnd('.', '!', '?').lowercase()
                         val approved = answer in setOf("yes", "confirm", "go ahead")
-                        if (!approved && answer !in setOf("no", "cancel")) {
-                            endVoiceSession()
-                            input.error = "I didn’t hear a clear yes. The change was cancelled."
-                        }
-                        vm.decide(approved)
+                        val unclear = !approved && answer !in setOf("no", "cancel")
+                        vm.decide(approved, if (unclear) missedConfirmation else null)
                     }
                 } else {
                     // A follow-up is its own utterance. Preserve any unrelated text draft.
@@ -323,22 +323,32 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         if (input.listening && !input.speechStarted) {
             delay(if (input.ready) 8_000L else 12_000L)
             if (input.listening && !input.speechStarted) {
-                endVoiceSession()
-                vm.decide(false)
+                if (vm.confirmation != null) vm.decide(false, missedConfirmation)
+                else endVoiceSession()
             }
         }
     }
 
     fun send() = submit(text)
-    LaunchedEffect(messages.lastOrNull()?.messageId, vm.busy) {
-        if (messages.isNotEmpty()) list.scrollToItem(messages.lastIndex)
+    val notice = vm.notice
+    LaunchedEffect(messages.lastOrNull()?.messageId, vm.busy, notice) {
+        if (notice.isNotEmpty()) list.scrollToItem(rows.size)
+        else if (rows.isNotEmpty()) list.scrollToItem(rows.lastIndex)
     }
 
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
             TopAppBar(
-                title = { Text("Ask Crabban") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ask Crabban")
+                        if (!vm.connected) Icon(Icons.Default.CloudOff, "Offline", Modifier.padding(start = 8.dp))
+                        else if (messages.any { it.seq == 0L }) {
+                            Icon(Icons.Default.CloudUpload, "Waiting to sync", Modifier.padding(start = 8.dp))
+                        }
+                    }
+                },
                 navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     IconButton(onClick = {
@@ -381,19 +391,10 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 if (!vm.busy && !input.listening && playbackId != null) {
                     TextButton(onClick = { endVoiceSession(); stopPlayback() }) { Text("Stop speaking") }
                 }
-                val status = input.error.ifEmpty { vm.notice }.ifEmpty {
-                    when {
-                        !vm.connected -> "Showing local history. Sending needs a connection."
-                        messages.any { it.seq == 0L } -> "Conversation waiting to sync"
-                        else -> ""
-                    }
-                }
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(bottom = 6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = text, onValueChange = {
                         endVoiceSession()
-                        input.error = ""
+                        vm.showError("")
                         edit(it)
                     }, modifier = Modifier.weight(1f).focusRequester(focus), maxLines = 5,
                         placeholder = { Text(if (vm.busy) "Draft your next message" else "Message Crabban") },
@@ -418,7 +419,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), state = list,
             contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (messages.isEmpty()) item {
+            if (messages.isEmpty() && notice.isEmpty()) item {
                 Text("How can I help?", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(8.dp))
                 Text("Try “What’s on my Home board?” or “Remind me to call the dentist tomorrow at 9 am.”")
@@ -426,65 +427,15 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 Text("Sent messages and relevant reminders, boards, tasks and subtasks go to Gemini. History syncs to your account. Your speech service may use the network.",
                     style = MaterialTheme.typography.bodySmall)
             }
-            items(messages, key = { it.messageId }) { m ->
-                val mine = m.role == "user"
-                val tool = tools[m.messageId]
-                val reminder = active.find { it.id == tool?.entityId }
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                    var toolExpanded by rememberSaveable(m.messageId) { mutableStateOf(false) }
-                    Surface(shape = RoundedCornerShape(18.dp), color = when (m.role) {
-                        "user" -> MaterialTheme.colorScheme.primary
-                        "error" -> MaterialTheme.colorScheme.errorContainer
-                        "tool" -> MaterialTheme.colorScheme.surface
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                    }, modifier = Modifier
-                        .padding(start = if (mine) 38.dp else 0.dp, end = if (mine) 0.dp else 24.dp)
-                        .then(if (m.role == "tool") Modifier.clickable { toolExpanded = !toolExpanded } else Modifier)) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            if (m.role == "tool") {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Used ${tool?.name ?: "tool"}", Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Icon(if (toolExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        if (toolExpanded) "Hide tool details" else "Show tool details",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (toolExpanded) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text("Result", style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(tool?.resultJson?.prettyJson() ?: m.text,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface)
-                                    if (tool != null && tool.argsJson.isNotBlank()) {
-                                        Spacer(Modifier.height(8.dp))
-                                        Text("Arguments", style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(tool.argsJson.prettyJson(), style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface)
-                                    }
-                                }
-                            } else {
-                                Text(m.text, style = MaterialTheme.typography.bodyLarge,
-                                    color = when (m.role) {
-                                        "user" -> MaterialTheme.colorScheme.onPrimary
-                                        "assistant" -> Color.White
-                                        else -> MaterialTheme.colorScheme.onErrorContainer
-                                    })
-                            }
-                            if (tool?.writtenVersion != null && reminder?.agentOperationId == tool.writtenVersion) {
-                                if (reminder?.syncStatus == SyncStatus.PENDING) {
-                                    Text("Saved on device · waiting to sync", style = MaterialTheme.typography.labelSmall)
-                                }
-                                if (tool.name == "updateReminder") {
-                                    TextButton(onClick = { vm.undo(tool) }, enabled = !vm.busy) { Text("Undo") }
-                                }
-                            }
-                        }
-                    }
+            items(rows, key = { it.first().messageId }) { row ->
+                val message = row.first()
+                if (message.role == "tool") {
+                    ToolBubble(row, tools, active, vm.busy, vm::undo)
+                } else {
+                    ChatBubble(message.summaryText, message.role, message.errorDetails)
                 }
             }
+            if (notice.isNotEmpty()) item(key = "notice") { ChatBubble(notice, "error") }
         }
     }
     confirmation?.let { question ->
@@ -524,14 +475,6 @@ private fun ListeningStatus(sendAt: Long?) {
     }
     Text(label, style = MaterialTheme.typography.titleMedium)
 }
-
-private fun String.prettyJson(): String = runCatching {
-    when (trim().firstOrNull()) {
-        '{' -> org.json.JSONObject(this).toString(2)
-        '[' -> org.json.JSONArray(this).toString(2)
-        else -> this
-    }
-}.getOrDefault(this)
 
 // Reject fragments of the reply that leak through the device echo canceller.
 private fun soundsLikePlayback(transcript: String, reply: String): Boolean {

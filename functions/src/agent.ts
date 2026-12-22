@@ -107,7 +107,9 @@ function conversation(input: Input): Content[] {
       contents.push({ role: 'user', parts: [{ text: row.text }] })
     } else if (row.role === 'assistant' || row.role === 'error' || row.role === 'tool') {
       // Local Undo and failures aren't Gemini functions. Keep them with the reply.
-      const text = row.role === 'assistant' ? row.text : `[Crabban status] ${row.text}`
+      // Older clients may sync the entire error bubble, including its diagnostics.
+      const status = row.role === 'error' ? row.text.split('\n\n', 1)[0] : row.text
+      const text = row.role === 'assistant' ? row.text : `[Crabban status] ${status}`
       const last = contents[contents.length - 1]
       if (last?.role === 'model') last.parts.push({ text })
       else contents.push({ role: 'model', parts: [{ text }] })
@@ -187,6 +189,70 @@ export function agentReply(content?: Content, voiceSession = false, taskTools = 
   return JSON.stringify({ text })
 }
 
+const httpFailures: Record<number, string> = {
+  400: 'Gemini rejected the request.',
+  401: 'Gemini couldn’t authenticate Crabban.',
+  403: 'Gemini denied access.',
+  404: 'Gemini couldn’t find the requested model.',
+  429: 'Gemini’s request limit was reached.',
+  500: 'Gemini had an internal error.',
+  503: 'Gemini is temporarily unavailable.',
+  504: 'Gemini timed out.',
+}
+
+// Only send diagnostic codes. Free-form provider messages can echo input or credentials.
+function diagnosticCode(value: unknown) {
+  return typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,99}$/.test(value) ? value : undefined
+}
+
+export async function generateReply(model: string, apiKey: string, body: ReturnType<typeof requestBody>, taskTools: boolean) {
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent'
+  const signal = AbortSignal.timeout(50000)
+  const details = { source: 'Gemini', model }
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(body), signal,
+    })
+  } catch {
+    if (signal.aborted) throw new HttpsError('deadline-exceeded', 'Gemini timed out.', { ...details, reason: 'TIMEOUT_50S' })
+    throw new HttpsError('unavailable', 'Crabban couldn’t reach Gemini.', { ...details, reason: 'CONNECTION_FAILED' })
+  }
+  const httpStatus = response.status
+  const data = await response.json().catch(() => null) as {
+    error?: { status?: string, details?: { reason?: string, retryDelay?: string }[] }
+    candidates?: { content?: Content, finishReason?: string }[]
+    promptFeedback?: { blockReason?: string }
+  } | null
+  if (!response.ok) {
+    const info = Array.isArray(data?.error?.details) ? data.error.details : []
+    const retry = info.find(d => typeof d?.retryDelay === 'string')?.retryDelay
+    throw new HttpsError(httpStatus === 429 ? 'resource-exhausted' : 'unavailable',
+      httpFailures[httpStatus] ?? 'The Gemini request failed.', {
+        ...details, httpStatus, status: diagnosticCode(data?.error?.status),
+        reason: diagnosticCode(info.find(d => d?.reason)?.reason),
+        retryDelay: retry && /^\d{1,8}(\.\d{1,9})?s$/.test(retry) ? retry : undefined,
+      })
+  }
+  const candidate = data?.candidates?.[0]
+  const block = diagnosticCode(data?.promptFeedback?.blockReason)
+  if (candidate?.finishReason !== 'STOP') {
+    throw new HttpsError('unavailable', block ? 'Gemini blocked the request.' : 'Gemini didn’t finish its reply.',
+      { ...details, httpStatus, reason: block ?? diagnosticCode(candidate?.finishReason) ??
+        (signal.aborted ? 'TIMEOUT_50S' : 'MISSING_OR_INVALID_RESPONSE') })
+  }
+  const voiceSession = body.tools?.some(tool =>
+    tool.functionDeclarations.some(declaration => declaration.name === endVoiceTool.name))
+  try {
+    return agentReply(candidate.content, voiceSession, taskTools)
+  } catch (error) {
+    if (!(error instanceof HttpsError)) throw error
+    throw new HttpsError(error.code, 'Gemini returned an unusable reply.',
+      { ...details, httpStatus, reason: error.message })
+  }
+}
+
 export const agentStep = onCall({ secrets: [config], timeoutSeconds: 60, maxInstances: 3 }, async req => {
   if (!req.auth) throw new HttpsError('unauthenticated', 'Sign in first.')
   const { uid } = req.auth
@@ -204,16 +270,5 @@ export const agentStep = onCall({ secrets: [config], timeoutSeconds: 60, maxInst
     if (count >= 500) throw new HttpsError('resource-exhausted', 'Daily model call limit reached.')
     tx.set(quota, { day, count: count + 1 })
   })
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent'
-  const response = await fetch(url, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(50000),
-  })
-  if (!response.ok) throw new HttpsError(response.status === 429 ? 'resource-exhausted' : 'unavailable', 'Model request failed.')
-  const data = await response.json() as { candidates?: { content: Content, finishReason: string }[] }
-  const candidate = data.candidates?.[0]
-  if (candidate?.finishReason !== 'STOP') throw new HttpsError('unavailable', 'Incomplete model response.')
-  const voiceSession = body.tools?.some(tool =>
-    tool.functionDeclarations.some(declaration => declaration.name === endVoiceTool.name))
-  return agentReply(candidate.content, voiceSession, JSON.parse(req.data).taskTools === true)
+  return generateReply(model, apiKey, body, JSON.parse(req.data).taskTools === true)
 })
