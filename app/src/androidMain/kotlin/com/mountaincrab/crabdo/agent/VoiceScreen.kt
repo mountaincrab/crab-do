@@ -275,7 +275,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 // If the speaker is still active, its completion callback reopens the mic.
                 if (playbackId == null && vm.voiceSessionActive) openFollowUp = true
             }
-            input.start(followUp, duringReply, onFailure = {
+            input.start(followUp, duringReply, confirmation = question != null, onFailure = {
                 if (duringReply) retryAfterPlayback()
                 else {
                     endVoiceSession()
