@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.mountaincrab.crabdo.BuildConfig
 import com.mountaincrab.crabdo.notification.AppPermissions
+import com.mountaincrab.crabdo.preferences.UserPreferencesRepository
 import com.mountaincrab.crabdo.ui.navigation.Screen
 import com.mountaincrab.crabdo.ui.theme.AppTheme
 import com.mountaincrab.crabdo.ui.theme.GradientIconBlock
@@ -46,6 +47,9 @@ fun SettingsScreen(
     val boards by viewModel.boards.collectAsStateWithLifecycle()
     val pinnedBoardId by viewModel.pinnedBoardId.collectAsStateWithLifecycle()
     val autoDismissMinutes by viewModel.autoDismissMinutes.collectAsStateWithLifecycle()
+    val voicePauseSeconds by viewModel.voicePauseSeconds.collectAsStateWithLifecycle(
+        UserPreferencesRepository.DEFAULT_VOICE_PAUSE_SECONDS
+    )
     val currentTheme by themeViewModel.appTheme.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -155,6 +159,35 @@ fun SettingsScreen(
                                     DropdownMenuItem(
                                         text = { Text(board.title) },
                                         onClick = { viewModel.setPinnedBoard(board.id); expanded = false }
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+            }
+
+            SectionLabel("ASK CRABBAN")
+            SectionCard {
+                var expanded by remember { mutableStateOf(false) }
+                ListItem(
+                    headlineContent = { Text("Voice auto-send delay", fontWeight = FontWeight.Bold) },
+                    supportingContent = { Text("After a pause of $voicePauseSeconds seconds") },
+                    trailingContent = {
+                        Box {
+                            TextButton(onClick = { expanded = true }) { Text("Change") }
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                UserPreferencesRepository.VOICE_PAUSE_RANGE.forEach { seconds ->
+                                    DropdownMenuItem(
+                                        text = { Text("$seconds seconds") },
+                                        trailingIcon = {
+                                            if (seconds == voicePauseSeconds) Icon(Icons.Default.Check, "Selected")
+                                        },
+                                        onClick = {
+                                            viewModel.setVoicePauseSeconds(seconds)
+                                            expanded = false
+                                        }
                                     )
                                 }
                             }

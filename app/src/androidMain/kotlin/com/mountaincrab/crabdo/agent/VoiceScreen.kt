@@ -69,6 +69,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
     }
     val context = LocalContext.current
     val input = remember { VoiceInput(context) }
+    val voicePauseSeconds by vm.voicePauseSeconds.collectAsStateWithLifecycle(initialValue = null)
     val prefs = remember { context.getSharedPreferences("agent_drafts", Context.MODE_PRIVATE) }
     var draft by remember(vm.uid) { mutableStateOf(prefs.getString(vm.uid, "").orEmpty()) }
     DisposableEffect(prefs, vm.uid) {
@@ -253,7 +254,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             pendingMic = true
         }
     }
-    LaunchedEffect(resumed, pendingMic) {
+    LaunchedEffect(resumed, pendingMic, voicePauseSeconds) {
         if (!resumed) return@LaunchedEffect
         if (!launched) {
             launched = true
@@ -265,6 +266,8 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
             keyboard?.show()
         }
         if (pendingMic && vm.voiceSessionActive) {
+            // A shortcut can start listening before DataStore has loaded the saved delay.
+            val pauseSeconds = voicePauseSeconds ?: return@LaunchedEffect
             pendingMic = false
             val question = vm.confirmation
             val duringReply = playbackId != null && question == null
@@ -275,13 +278,18 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 // If the speaker is still active, its completion callback reopens the mic.
                 if (playbackId == null && vm.voiceSessionActive) openFollowUp = true
             }
-            input.start(followUp, duringReply, confirmation = question != null, onFailure = {
-                if (duringReply) retryAfterPlayback()
-                else {
-                    endVoiceSession()
-                    if (question != null) vm.decide(false)
+            input.start(
+                followUp, duringReply,
+                pauseMillis = pauseSeconds * 1_000L,
+                confirmation = question != null,
+                onFailure = {
+                    if (duringReply) retryAfterPlayback()
+                    else {
+                        endVoiceSession()
+                        if (question != null) vm.decide(false)
+                    }
                 }
-            }) { transcript ->
+            ) { transcript ->
                 if (duringReply && soundsLikePlayback(transcript, spokenText)) {
                     retryAfterPlayback()
                 } else if (question != null) {

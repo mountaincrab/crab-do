@@ -42,6 +42,7 @@ internal class VoiceInput(private val context: Context) {
     fun start(
         followUp: Boolean,
         overlap: Boolean,
+        pauseMillis: Long,
         confirmation: Boolean,
         onFailure: () -> Unit,
         onFinal: (String) -> Unit
@@ -90,7 +91,7 @@ internal class VoiceInput(private val context: Context) {
                     speechStarted = true
                     if (!finishing) {
                         main.removeCallbacks(finish)
-                        main.postDelayed(finish, 3_000L)
+                        main.postDelayed(finish, pauseMillis)
                     }
                 }
                 override fun onResults(data: Bundle?) {
@@ -121,9 +122,9 @@ internal class VoiceInput(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                // Ask the platform recognizer to wait for about three seconds of silence
-                // before ending the utterance. Some recognition services ignore this hint.
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3_000L)
+                // Some services ignore this hint, so the stable transcript timer also uses it.
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, pauseMillis)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, pauseMillis)
             }
             if (overlap) {
                 check(android.os.Build.VERSION.SDK_INT >= 33)

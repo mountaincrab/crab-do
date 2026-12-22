@@ -40,6 +40,12 @@ class SettingsViewModel(
                 UserPreferencesRepository.DEFAULT_AUTO_DISMISS_MINUTES
             )
 
+    val voicePauseSeconds = prefsRepository.voicePauseSeconds
+
+    fun setVoicePauseSeconds(seconds: Int) {
+        viewModelScope.launch { prefsRepository.setVoicePauseSeconds(seconds) }
+    }
+
     val userEmail: String? get() = authRepository.currentUser?.email
     val userDisplayName: String? get() = authRepository.currentUser?.displayName
 

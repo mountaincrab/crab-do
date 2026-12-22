@@ -10,6 +10,7 @@ import com.mountaincrab.crabdo.data.local.entity.*
 import com.mountaincrab.crabdo.data.repository.ReminderRepository
 import com.mountaincrab.crabdo.util.randomUUID
 import com.mountaincrab.crabdo.data.repository.TaskRepository
+import com.mountaincrab.crabdo.preferences.UserPreferencesRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -20,8 +21,10 @@ class VoiceViewModel(
     private val reminders: ReminderRepository,
     private val sync: VoiceSync,
     private val tasks: TaskRepository,
-    private val model: AgentModel
+    private val model: AgentModel,
+    preferences: UserPreferencesRepository
 ) : ViewModel() {
+    val voicePauseSeconds = preferences.voicePauseSeconds
     val uid = auth.currentUserId.orEmpty()
     val signedIn = auth.observeAuthState().map { uid.isNotEmpty() && it?.uid == uid }
         .stateIn(viewModelScope, SharingStarted.Eagerly, uid.isNotEmpty())
