@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.widget.Toast
@@ -279,7 +280,9 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                 if (playbackId == null && vm.voiceSessionActive) openFollowUp = true
             }
             input.start(
-                followUp, duringReply,
+                followUp,
+                duringPlayback = { playbackId != null && question == null },
+                isEcho = { duringReply && soundsLikePlayback(it, spokenText) },
                 pauseMillis = pauseSeconds * 1_000L,
                 confirmation = question != null,
                 onFailure = {
@@ -290,9 +293,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                     }
                 }
             ) { transcript ->
-                if (duringReply && soundsLikePlayback(transcript, spokenText)) {
-                    retryAfterPlayback()
-                } else if (question != null) {
+                if (question != null) {
                     if (vm.confirmation == question) {
                         val answer = transcript.trim().trimEnd('.', '!', '?').lowercase()
                         val approved = answer in setOf("yes", "confirm", "go ahead")
@@ -356,7 +357,7 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
                     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.GraphicEq, null, Modifier.size(36.dp))
-                            Text("Listening…", style = MaterialTheme.typography.titleMedium)
+                            ListeningStatus(input.sendAt)
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 10.dp))
                             Row {
                                 TextButton(onClick = { endVoiceSession(); stopPlayback(); vm.decide(false) }) { Text("Stop") }
@@ -503,6 +504,25 @@ fun VoiceScreen(listen: Boolean, back: () -> Unit, vm: VoiceViewModel = koinView
         text = { Text("Deletes this history on all your devices. Your reminders and tasks will stay.") },
         confirmButton = { TextButton(onClick = { clear = false; edit(""); vm.clear() }) { Text("Clear history") } },
         dismissButton = { TextButton(onClick = { clear = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun ListeningStatus(sendAt: Long?) {
+    var label by remember(sendAt) { mutableStateOf("Listening…") }
+    LaunchedEffect(sendAt) {
+        if (sendAt == null) return@LaunchedEffect
+        // Avoid flashing a countdown between words.
+        delay(500)
+        while (true) {
+            val remaining = sendAt - SystemClock.uptimeMillis()
+            if (remaining <= 0) break
+            val seconds = (remaining + 999) / 1000
+            label = "Sending in ${seconds}s…"
+            delay(remaining - (seconds - 1) * 1000)
+        }
+        label = "Finishing…"
+    }
+    Text(label, style = MaterialTheme.typography.titleMedium)
 }
 
 private fun String.prettyJson(): String = runCatching {
